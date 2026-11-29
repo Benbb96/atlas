@@ -14,7 +14,7 @@ use crate::files::write_whole;
 
 use super::{
     BRICK_EXTENSION, BRICKS_DIR, Catalogue, DISABLED_FILE, SKILL_FILE, SKILLS_DIR, SUBAGENT_EXTENSION, SUBAGENTS_DIR,
-    missing_resources, read_disabled,
+    leave_out_missing_defaults, missing_resources, read_disabled,
 };
 
 /// Past this, a skill is not text a model wrote or copied: it is refused rather than shown.
@@ -244,7 +244,8 @@ pub fn apply_change(
             }
             files
                 .iter()
-                .try_for_each(|(path, content)| write_file(&dir.join(path), content))
+                .try_for_each(|(path, content)| write_file(&dir.join(path), content))?;
+            Ok(leave_out_missing_defaults(&home.join(SKILLS_DIR), name)?)
         }
         CatalogueChange::Subagent { name, content } => write_file(&subagent_path(home, name), content),
         CatalogueChange::Disable { id } => write_disabled(home, |disabled| disabled.push(id.clone())),
@@ -258,6 +259,7 @@ mod tests {
 
     use super::*;
     use crate::catalogue::LiveCatalogue;
+    use std::path::PathBuf;
 
     struct Home {
         dir: tempfile::TempDir,
@@ -405,6 +407,30 @@ mod tests {
             id: "review".to_owned(),
         };
         assert!(refusal(home.check(&enable_review)).contains("fixedBy cite une brique désactivée (correction)"));
+    }
+
+    #[test]
+    fn keeps_out_the_shipped_files_a_replaced_skill_dropped() {
+        let home = Home::new();
+        let skill_dir = home.dir.path().join("skills/deep-review");
+        let shipped: Vec<PathBuf> = std::fs::read_dir(&skill_dir)
+            .expect("shipped")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| !path.ends_with(SKILL_FILE))
+            .collect();
+        assert!(!shipped.is_empty(), "deep-review ships more than its SKILL.md");
+        let replaced = CatalogueChange::Skill {
+            name: "deep-review".to_owned(),
+            files: IndexMap::from([(SKILL_FILE.to_owned(), "---\nname: deep-review\n---\nRelis.".to_owned())]),
+        };
+        home.apply(&replaced).expect("replace");
+        LiveCatalogue::load(home.dir.path()).expect("restart");
+        assert!(shipped.iter().all(|path| !path.exists()), "{shipped:?}");
+        assert_eq!(
+            std::fs::read_to_string(skill_dir.join(SKILL_FILE)).expect("skill"),
+            "---\nname: deep-review\n---\nRelis."
+        );
     }
 
     #[test]

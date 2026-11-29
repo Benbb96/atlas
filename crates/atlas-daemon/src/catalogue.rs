@@ -36,6 +36,8 @@ fn brick_schema() -> String {
 }
 /// Hash of each default brick as Atlas last wrote it: tells a brick the master edited from one he did not.
 const DEFAULTS_FILE: &str = ".defaults.json";
+/// Recorded in place of the hash of a default file the master's own version left out: it stays out.
+const LEFT_OUT: &str = "left-out";
 /// Ids of the bricks taken out of service, in the bricks folder: a brick is disabled, never deleted,
 /// so a shipped one does not come back with the next update.
 const DISABLED_FILE: &str = ".disabled.json";
@@ -165,12 +167,8 @@ pub fn read_catalogue(home: &Path) -> Result<Catalogue, ConfigError> {
     Ok(bricks.into_iter().map(|brick| (brick.id.clone(), brick)).collect())
 }
 
-/// Brings the default files of `dir` up to date with `shipped`, by path relative to `dir`. A default
-/// file arrives when it is missing, and follows the shipped one as long as the master has not edited
-/// his copy; an edited file is never touched.
-fn sync_defaults(dir: &Path, shipped: &[(&str, &[u8])]) -> Result<(), ConfigError> {
-    let defaults_path = dir.join(DEFAULTS_FILE);
-    let mut written: BTreeMap<String, String> = match std::fs::read_to_string(&defaults_path) {
+fn read_defaults(defaults_path: &Path) -> BTreeMap<String, String> {
+    match std::fs::read_to_string(defaults_path) {
         Ok(source) => serde_json::from_str(&source).unwrap_or_else(|error| {
             // Without it every default brick reads as edited by the master and stops following updates.
             tracing::warn!(
@@ -184,11 +182,42 @@ fn sync_defaults(dir: &Path, shipped: &[(&str, &[u8])]) -> Result<(), ConfigErro
             BTreeMap::new()
         }),
         Err(_) => BTreeMap::new(),
-    };
+    }
+}
+
+/// Keeps out the default files under `folder` of `dir` that are gone: the master replaced that
+/// folder with his own version, and an update must not mix the two back together.
+pub(crate) fn leave_out_missing_defaults(dir: &Path, folder: &str) -> std::io::Result<()> {
+    let defaults_path = dir.join(DEFAULTS_FILE);
+    let mut written = read_defaults(&defaults_path);
+    let prefix = format!("{folder}/");
+    let mut is_changed = false;
+    for (file, recorded) in written.iter_mut() {
+        if file.starts_with(&prefix) && !dir.join(file.as_str()).exists() && recorded != LEFT_OUT {
+            LEFT_OUT.clone_into(recorded);
+            is_changed = true;
+        }
+    }
+    if !is_changed {
+        return Ok(());
+    }
+    let listing = serde_json::to_string_pretty(&written).map_err(std::io::Error::other)?;
+    write_whole(&defaults_path, format!("{listing}\n"))
+}
+
+/// Brings the default files of `dir` up to date with `shipped`, by path relative to `dir`. A default
+/// file arrives when it is missing, and follows the shipped one as long as the master has not edited
+/// his copy; an edited file is never touched.
+fn sync_defaults(dir: &Path, shipped: &[(&str, &[u8])]) -> Result<(), ConfigError> {
+    let defaults_path = dir.join(DEFAULTS_FILE);
+    let mut written = read_defaults(&defaults_path);
     for (file, content) in shipped {
         let target = dir.join(file);
         let shipped_hash = hash(content);
         let current = std::fs::read(&target).ok().map(|bytes| hash(&bytes));
+        if current.is_none() && written.get(*file).is_some_and(|recorded| recorded == LEFT_OUT) {
+            continue;
+        }
         let is_untouched = current.is_some() && current.as_ref() == written.get(*file);
         if current.is_none() || (is_untouched && current.as_ref() != Some(&shipped_hash)) {
             if let Some(parent) = target.parent() {
