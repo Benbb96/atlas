@@ -17,6 +17,7 @@ pub mod daemon;
 mod error;
 mod files;
 pub mod hook;
+mod keep_awake;
 mod language;
 mod mcp;
 mod notifier;

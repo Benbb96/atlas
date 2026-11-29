@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -98,6 +98,8 @@ pub enum Event {
     Reset,
     /// The factory changed language: the catalogue and every text to come are in the new one.
     Language,
+    /// The machine started or stopped being kept awake for the agents.
+    KeepingAwake(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +201,7 @@ struct Inner {
     wakeups: Mutex<Option<mpsc::UnboundedSender<Wakeup>>>,
     pty_reports: mpsc::UnboundedSender<PtyReport>,
     next_token: AtomicU64,
+    is_keeping_awake: AtomicBool,
 }
 
 pub const DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(1500);
@@ -234,6 +237,7 @@ impl AgentService {
             wakeups: Mutex::new(None),
             pty_reports,
             next_token: AtomicU64::new(1),
+            is_keeping_awake: AtomicBool::new(false),
         }));
         let weak: Weak<Inner> = Arc::downgrade(&service.0);
         tokio::spawn(async move {
@@ -297,6 +301,17 @@ impl AgentService {
     /// Sends the anomalies and the steps waiting for a validation to whoever supervises: the orchestrator.
     pub fn wake(&self, wakeups: mpsc::UnboundedSender<Wakeup>) {
         *self.0.wakeups.lock().unwrap_or_else(PoisonError::into_inner) = Some(wakeups);
+    }
+
+    /// Whether Atlas keeps the machine from sleeping on idle, for the agents still at work.
+    pub fn is_keeping_awake(&self) -> bool {
+        self.0.is_keeping_awake.load(Ordering::Relaxed)
+    }
+
+    pub fn set_keeping_awake(&self, is_keeping_awake: bool) {
+        if self.0.is_keeping_awake.swap(is_keeping_awake, Ordering::Relaxed) != is_keeping_awake {
+            self.emit(Event::KeepingAwake(is_keeping_awake));
+        }
     }
 
     pub fn emit(&self, event: Event) {

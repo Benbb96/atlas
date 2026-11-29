@@ -41,6 +41,7 @@ export function App(): ReactElement {
           agents={agents}
           activeFilter={filter}
           isOffline={isOffline}
+          isKeepingAwake={snapshot?.isKeepingAwake ?? false}
           showFilters={openedAgent === undefined}
           onFilterChange={setFilter}
         />

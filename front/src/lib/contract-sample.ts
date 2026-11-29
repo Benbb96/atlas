@@ -288,7 +288,8 @@ export const contractSample = {
             "createdAt": "2026-01-01T10:01:00.000Z"
           }
         ],
-        "orchestratorBusy": true
+        "orchestratorBusy": true,
+        "isKeepingAwake": true
       }
     },
     {
@@ -512,6 +513,10 @@ export const contractSample = {
     {
       "type": "orchestrator",
       "busy": false
+    },
+    {
+      "type": "keepingAwake",
+      "isKeepingAwake": true
     },
     {
       "type": "reset"
