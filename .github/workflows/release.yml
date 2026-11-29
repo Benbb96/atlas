@@ -175,13 +175,16 @@ jobs:
           CONFIG=$(node -e 'const [endpoint, pubkey] = process.argv.slice(1);
             console.log(JSON.stringify({ bundle: { createUpdaterArtifacts: true }, plugins: { updater: { endpoints: [endpoint], pubkey } } }));' \
             "$ENDPOINT" "$PUBKEY")
-          echo "TAURI_CONFIG=$CONFIG" >> "$GITHUB_ENV"
+          # Handed to the CLI with --config: it reads no TAURI_CONFIG, so the bundler would build no
+          # updater artifact while the application, compiled from it, would look for them.
+          echo "UPDATER_CONFIG=$CONFIG" >> "$GITHUB_ENV"
           echo "Updates enabled from $ENDPOINT"
 
       # The build command of the shell builds the front, then the daemon for the same target, and
       # hands it over as the sidecar.
       - name: Build
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+        shell: bash
+        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${UPDATER_CONFIG:+--config "$UPDATER_CONFIG"}
         working-directory: front
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

@@ -4,7 +4,7 @@
 //! Updates of the application, from the source the release job built in, or none.
 //!
 //! Neither the address of the updates nor the key that signs them is in the sources: the release
-//! job of the repository merges them into the configuration (`TAURI_CONFIG`). A fork, or a build
+//! job of the repository merges them into the configuration (`--config`). A fork, or a build
 //! from the sources, looks for no update rather than for those of another repository.
 
 use std::sync::{Mutex, PoisonError};
