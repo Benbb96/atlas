@@ -18,8 +18,6 @@ use crate::process_tree::in_own_group;
 
 /// A check that has not answered by then waits for the network or a login: the tool is reported as it is.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
-/// The exit status of `cmd.exe` when it finds no command of that name.
-const CMD_COMMAND_NOT_FOUND: i32 = 9009;
 
 /// Runs a tool with `environment` only and returns its output, whatever its exit status; fails when the
 /// tool cannot be started or does not answer within `timeout`.
@@ -64,9 +62,12 @@ pub(crate) async fn run_tool(
         .await
         .map_err(|_| tr!("{program} ne répond pas", "{program} does not answer"))?
         .map_err(|error| tr!("{program} : {error}", "{program}: {error}"))?;
-    // A command found on no path is handed to cmd.exe on Windows, which starts and answers that it
-    // knows no such command: the tool is missing, not failing.
-    if !resolved.prefix.is_empty() && output.status.code() == Some(CMD_COMMAND_NOT_FOUND) {
+    // A bare name found on no path is handed to cmd.exe on Windows as it is, which starts and fails:
+    // the tool is missing, not failing. Its exit status is no sign of that, since `call` turns the
+    // 9009 of an unknown command into 1, the status of a forge CLI that is signed out.
+    let is_unresolved_name =
+        resolved.prefix.last().is_some_and(|file| file == program) && !program.contains(['.', '/', '\\']);
+    if is_unresolved_name && !output.status.success() {
         return Err(tr!("{program} introuvable", "{program} not found"));
     }
     Ok(output)
