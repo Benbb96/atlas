@@ -527,3 +527,29 @@ async fn keeps_the_context_size_of_a_resumed_session_that_does_not_tell_it() {
         Some("1000")
     );
 }
+
+#[tokio::test]
+async fn recaps_only_what_came_before_the_message_it_answers() {
+    let (env, script) = (Env::new(), Script::default());
+    script.answer(with_context(env.config.orchestrator_max_context_tokens + 1));
+    let orchestrator = orchestrator(&env, &script);
+    let store = |role, text: &str| {
+        env.clock.advance_ms(10);
+        env.store
+            .add_message(role, text, None, MessageExtras::default())
+            .expect("message");
+    };
+    store(MessageRole::User, "Lance PROJ-1");
+    orchestrator.chat("Lance PROJ-1".to_owned(), Vec::new()).await;
+    store(MessageRole::User, "Diffuse ceci");
+    store(MessageRole::Assistant, "Aucun agent actif à qui diffuser.");
+    orchestrator.chat("Diffuse ceci".to_owned(), Vec::new()).await;
+    let rotated = script.runs().remove(1);
+    assert!(
+        rotated
+            .prompt
+            .ends_with("Master: Lance PROJ-1\nYou: Réponse.\n\nMessage of the master:\nDiffuse ceci"),
+        "{}",
+        rotated.prompt
+    );
+}

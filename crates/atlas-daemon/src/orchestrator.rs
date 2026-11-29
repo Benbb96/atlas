@@ -432,10 +432,15 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The last exchanges, for a session that replaces an older one.
-    fn recap(&self) -> Result<String> {
+    /// The last exchanges before the message of the master `current_id`, for a session that
+    /// replaces an older one. Messages stored after it, such as a notice or a message queued
+    /// behind it, are not its past.
+    fn recap(&self, current_id: Option<&str>) -> Result<String> {
         let conversation = self.conversation()?;
-        let earlier = &conversation[..conversation.len().saturating_sub(1)];
+        let end = current_id
+            .and_then(|id| conversation.iter().position(|message| message.id == id))
+            .unwrap_or(conversation.len());
+        let earlier = &conversation[..end];
         let lines: Vec<String> = earlier[earlier.len().saturating_sub(ROTATION_RECAP_MESSAGES)..]
             .iter()
             .map(|message| {
@@ -462,12 +467,21 @@ impl Orchestrator {
     /// A chat message from the master: one resumed conversation, so the orchestrator keeps context.
     pub fn chat(&self, text: String, mentions: Vec<String>) -> impl Future<Output = ()> + Send + 'static {
         let orchestrator = self.clone();
+        // Taken now, before the run waits its turn: the message of the master is the last one he
+        // posted when he sent it, not when it runs.
+        let current_id = self.conversation().ok().and_then(|conversation| {
+            conversation
+                .into_iter()
+                .rev()
+                .find(|message| message.role == MessageRole::User)
+                .map(|message| message.id)
+        });
         self.enqueue(async move {
             let store = &orchestrator.0.store;
             let resume_id = orchestrator.chat_session()?;
             let is_rotated = resume_id.is_none() && store.get_value(ORCHESTRATOR_SESSION_KEY)?.is_some();
             let recap = if is_rotated {
-                orchestrator.recap()?
+                orchestrator.recap(current_id.as_deref())?
             } else {
                 String::new()
             };
