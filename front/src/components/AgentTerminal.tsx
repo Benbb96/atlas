@@ -33,6 +33,7 @@ function terminalTheme(): ITheme {
 
 const FONT_FAMILY = "'JetBrains Mono Variable', ui-monospace, monospace";
 const FONT_SIZE = 13;
+const MAX_RETRY_DELAY_MS = 10_000;
 
 /**
  * The terminal reopens on every new session, at any time: taking the focus then would send what the
@@ -59,26 +60,62 @@ function openTerminal(container: HTMLElement, agentId: string): () => void {
   terminal.open(container);
   fit.fit();
 
-  const socket = new WebSocket(websocketUrl(`/ws/terminal/${encodeURIComponent(agentId)}`));
+  let socket: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+  /** Set once the daemon said the session ended: past that point there is nothing to reconnect to. */
+  let hasExited = false;
+  /** Set between a lost connection and the next one that opens, so the notice is written once. */
+  let isLost = false;
+  let isClosed = false;
+
   const send = (event: TerminalClientEvent): void => {
-    if (socket.readyState === WebSocket.OPEN) {
+    if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(event));
     }
   };
   const sendSize = (): void => send({ type: 'resize', cols: terminal.cols, rows: terminal.rows });
+  // Read when written, not at open: the terminal stays connected when the language changes.
+  const writeNotice = (text: string): void => terminal.write(`\r\n\x1b[2m${text}\x1b[0m\r\n`);
 
-  // The daemon waits for this first size before it sends the screen, drawn for that size.
-  socket.addEventListener('open', sendSize);
-  socket.addEventListener('message', (event: MessageEvent<string>) => {
-    const payload = parseTerminalServerEvent(event.data);
-    if (payload === null) return;
-    if (payload.type === 'output') {
-      terminal.write(payload.data);
-    } else {
-      // Read now, not at open: the terminal stays connected when the language changes.
-      terminal.write(`\r\n\x1b[2m${messages().terminal.sessionEnded}\x1b[0m\r\n`);
-    }
-  });
+  const connect = (): void => {
+    const current = new WebSocket(websocketUrl(`/ws/terminal/${encodeURIComponent(agentId)}`));
+    socket = current;
+    current.addEventListener('open', () => {
+      if (isLost) {
+        // The daemon draws the whole screen again on attach: on top of the old one it would repeat.
+        terminal.reset();
+        isLost = false;
+      }
+      // The daemon waits for this first size before it sends the screen, drawn for that size.
+      sendSize();
+    });
+    current.addEventListener('message', (event: MessageEvent<string>) => {
+      const payload = parseTerminalServerEvent(event.data);
+      if (payload === null) return;
+      attempt = 0;
+      if (payload.type === 'output') {
+        terminal.write(payload.data);
+      } else {
+        hasExited = true;
+        writeNotice(messages().terminal.sessionEnded);
+      }
+    });
+    // A daemon restarting or a dropped connection, while the session still runs: the terminal comes
+    // back on its own instead of freezing on the last screen.
+    current.addEventListener('close', () => {
+      if (isClosed || hasExited || current !== socket) return;
+      if (!isLost) {
+        isLost = true;
+        writeNotice(messages().terminal.connectionLost);
+      }
+      const delay = Math.min(MAX_RETRY_DELAY_MS, 500 * 2 ** attempt);
+      attempt += 1;
+      retryTimer = setTimeout(connect, delay);
+    });
+  };
+  connect();
+
   const input = terminal.onData((data) => send({ type: 'input', data }));
   const observer = new ResizeObserver(() => {
     const { cols, rows } = terminal;
@@ -96,7 +133,9 @@ function openTerminal(container: HTMLElement, agentId: string): () => void {
     unsubscribeTheme();
     observer.disconnect();
     input.dispose();
-    socket.close();
+    isClosed = true;
+    clearTimeout(retryTimer);
+    socket?.close();
     terminal.dispose();
   };
 }

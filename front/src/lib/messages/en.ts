@@ -117,5 +117,6 @@ export const en: Messages = {
   terminal: {
     label: 'Agent terminal',
     sessionEnded: 'Session ended.',
+    connectionLost: 'Terminal connection lost, reconnecting...',
   },
 };

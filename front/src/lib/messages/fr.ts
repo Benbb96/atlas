@@ -117,6 +117,7 @@ export const fr = {
   terminal: {
     label: "Terminal de l'agent",
     sessionEnded: 'Session terminée.',
+    connectionLost: 'Connexion au terminal perdue, reconnexion...',
   },
 };
 
