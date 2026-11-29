@@ -541,18 +541,39 @@
   padding: 0;
   background: none;
 }
+.atlas-markdown-table {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
 .atlas-markdown table {
+  width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  line-height: 19px;
 }
 .atlas-markdown th,
 .atlas-markdown td {
-  border-bottom: 1px solid var(--line);
-  padding: 4px 10px 4px 0;
+  /* A cell is never narrower than its longest word: the frame scrolls instead. */
+  overflow-wrap: normal;
+  min-width: 6ch;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px;
   text-align: left;
+  vertical-align: top;
+}
+.atlas-markdown th + th,
+.atlas-markdown td + td {
+  border-left: 1px solid var(--border);
+}
+.atlas-markdown tr:last-child td {
+  border-bottom: none;
 }
 .atlas-markdown th {
+  background: var(--secondary);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 /* An agent's report: the same Markdown, given room to be read as a page. */
@@ -568,7 +589,6 @@
   font-size: 17px;
 }
 .atlas-report .atlas-markdown table {
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
+  font-size: 14px;
+  line-height: 21px;
 }
