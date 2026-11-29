@@ -339,13 +339,17 @@ fn keeps_the_memory_and_setup_of_a_project_when_it_is_saved_again() {
         (["host is api.test".to_owned()].as_slice(), Some("pnpm install"))
     );
     assert_eq!(saved.base_branch.as_deref(), Some("develop"));
-    // A project renamed at the same path replaces the old one.
-    store
+    // A project renamed at the same path replaces the old one, and keeps its memory and setup.
+    let renamed = store
         .save_repo(&RepoRecord {
             name: "boutique".into(),
             ..repo
         })
         .expect("rename");
+    assert_eq!(
+        (renamed.notes.as_slice(), renamed.setup.as_deref()),
+        (["host is api.test".to_owned()].as_slice(), Some("pnpm install"))
+    );
     assert_eq!(
         store
             .list_repos()

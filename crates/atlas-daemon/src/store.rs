@@ -806,8 +806,14 @@ impl Store {
             .collect();
         {
             let db = self.db();
-            // A project renamed in place: the old name only goes if the new one is recorded.
+            // A project renamed in place keeps its memory and setup: its row takes the new name,
+            // unless that name is already another row's, which then wins.
             let transaction = db.unchecked_transaction()?;
+            db.execute(
+                "UPDATE repos SET name = ?2 WHERE path = ?1 AND name <> ?2
+                 AND NOT EXISTS (SELECT 1 FROM repos WHERE name = ?2)",
+                params![repo.path, repo.name],
+            )?;
             db.execute(
                 "DELETE FROM repos WHERE path = ? AND name <> ?",
                 params![repo.path, repo.name],
