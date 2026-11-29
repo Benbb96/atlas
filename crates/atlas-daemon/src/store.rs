@@ -762,6 +762,8 @@ impl Store {
             )?
             .query_map(params![agent.created_at, agent_id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        // All delivered or none: a broadcast marked delivered but never handed over would be lost.
+        let transaction = db.unchecked_transaction()?;
         let mut texts = Vec::with_capacity(pending.len());
         for (broadcast_id, text) in pending {
             db.execute(
@@ -770,6 +772,7 @@ impl Store {
             )?;
             texts.push(text);
         }
+        transaction.commit()?;
         Ok(texts)
     }
 
