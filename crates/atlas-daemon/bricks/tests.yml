@@ -4,6 +4,16 @@ description: >
   Runs the full suite once and checks that the tests protect the changed code. To put after
   any brick that changed code, before the review. Can be put again after a correction that
   touched many files.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Tests
+    en: Tests
+  description:
+    fr: >
+      Lance toute la suite et vérifie que les tests protègent le code modifié.
+    en: >
+      Runs the full suite and checks that the tests protect the changed code.
 model: sonnet
 session: build
 thresholdMinutes: 20

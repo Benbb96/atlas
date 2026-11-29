@@ -370,6 +370,7 @@ impl LiveCatalogue {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::language::Language;
 
     #[test]
     fn takes_no_hidden_file_for_a_brick() {
@@ -406,6 +407,15 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(catalogue["review"].fixed_by, ["correction"]);
+        // The master reads every shipped brick in his language.
+        let unlabelled: Vec<&str> = catalogue
+            .values()
+            .filter(|brick| brick.labels.is_none())
+            .map(|brick| brick.id.as_str())
+            .collect();
+        assert!(unlabelled.is_empty(), "{unlabelled:?}");
+        assert_eq!(catalogue["mr-watch"].label_name(Language::Fr), "Retours de MR");
+        assert_eq!(catalogue["mr-watch"].label_name(Language::En), "MR feedback");
         // What the review bricks hand their sessions arrives with them.
         assert_eq!(catalogue["review"].skills, ["deep-review"]);
         assert!(

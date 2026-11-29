@@ -4,6 +4,16 @@ description: >
   Free work that fits no other brick: data analysis, research, audit, writing. The
   orchestrator provides the goal and the completion criterion in the master's words, and
   picks the model. Can be followed by review and ship when it produces code.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Tâche
+    en: Task
+  description:
+    fr: >
+      Travail libre qui n'entre dans aucune autre brique : analyse, recherche, audit, rédaction.
+    en: >
+      Free work that fits no other brick: analysis, research, audit, writing.
 # Picked by the orchestrator at launch: opus for a judgement, sonnet for an execution.
 model: sonnet
 session: tache

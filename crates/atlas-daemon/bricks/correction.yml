@@ -4,6 +4,16 @@ description: >
   Fixes the findings at the threshold that a review returned. Inserted by the daemon after a
   review that found some, or added by the orchestrator when the master asks to fix the
   feedback of an MR.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Correction
+    en: Correction
+  description:
+    fr: >
+      Corrige les retours d'une revue, ou ceux d'une MR quand vous le demandez.
+    en: >
+      Fixes the findings of a review, or those of an MR when you ask for it.
 model: sonnet
 session: build
 # A fresh session for each correction: resuming the build one would reread its whole history on

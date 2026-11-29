@@ -4,6 +4,18 @@ description: >
   Handles what the merge requests of the agent got back: fixes the failed pipeline jobs, and
   fixes or declines each open thread, answering each one in its thread. Inserted by the daemon
   after a watch of the merge requests that found feedback, followed by ship.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Traitement des retours de MR
+    en: MR feedback fix
+  description:
+    fr: >
+      Corrige les jobs en échec, corrige ou décline chaque thread ouvert et répond dans chacun.
+      Suivie d'une nouvelle livraison.
+    en: >
+      Fixes the failed jobs, fixes or declines each open thread and answers in each one.
+      Followed by a new ship.
 model: sonnet
 session: build
 # A fresh session for each pass: the feedback and the code are enough.

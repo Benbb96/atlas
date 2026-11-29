@@ -172,7 +172,12 @@ mod rest_api {
         let review = bricks.iter().find(|brick| brick["id"] == "review").expect("review");
         assert_eq!(
             (&review["name"], &review["isDisabled"], &review["maxPasses"]),
-            (&json!("Review"), &json!(false), &json!(3))
+            (&json!("Revue"), &json!(false), &json!(3))
+        );
+        assert!(
+            review["description"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Un agent neuf"))
         );
         let watch = bricks.iter().find(|brick| brick["id"] == "mr-watch").expect("mr-watch");
         assert_eq!(watch["isWatch"], true);

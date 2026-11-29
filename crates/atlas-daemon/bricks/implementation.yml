@@ -3,6 +3,16 @@ name: Implementation
 description: >
   Writes the code and its tests from the plan, or from the qualification when the plan was
   removed. To put in any work that produces new code.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Implémentation
+    en: Implementation
+  description:
+    fr: >
+      Écrit le code et ses tests à partir du plan, ou de la qualification sans plan.
+    en: >
+      Writes the code and its tests from the plan, or from the qualification without a plan.
 model: sonnet
 session: build
 thresholdMinutes: 60

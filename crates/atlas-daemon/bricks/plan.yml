@@ -4,6 +4,16 @@ description: >
   Writes the trajectory and has the master validate it. To keep as soon as the qualification
   announces a medium or large size, a risk or an open question. To remove on a small fix
   without risk.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Plan
+    en: Plan
+  description:
+    fr: >
+      Écrit la trajectoire et vous la fait valider avant que le code soit écrit.
+    en: >
+      Writes the trajectory and has you validate it before any code is written.
 model: opus
 session: cadrage
 thresholdMinutes: 15

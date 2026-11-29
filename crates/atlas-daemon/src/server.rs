@@ -230,16 +230,17 @@ async fn token_only(State(state): State<AppState>, request: Request, next: Next)
 }
 
 fn snapshot(state: &ServerDeps) -> Result<Snapshot> {
+    let language = crate::language::current();
     Ok(Snapshot {
-        language: crate::language::current(),
+        language,
         bricks: state
             .service
             .catalogue()
             .values()
             .map(|brick| BrickSummary {
                 id: brick.id.clone(),
-                name: brick.name.clone(),
-                description: brick.description.clone(),
+                name: brick.label_name(language).to_owned(),
+                description: brick.label_description(language).to_owned(),
                 is_disabled: brick.is_disabled,
                 is_watch: brick.watch.is_some(),
                 max_passes: brick.max_passes,

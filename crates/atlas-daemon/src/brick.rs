@@ -6,7 +6,7 @@
 //! The JSON Schema the daemon writes next to the bricks, for editors and CI, is derived from the
 //! type below; the rules of `validated` are the ones the daemon enforces.
 
-use crate::language::tr;
+use crate::language::{Language, tr};
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
@@ -58,6 +58,10 @@ pub struct Brick {
     /// What the brick does and when to use it: all the orchestrator reads to assemble a workflow.
     #[schemars(length(min = 1))]
     pub description: String,
+    /// What the master reads of the brick in the settings, in his language; without it he reads
+    /// `name` and `description`, written for the orchestrator.
+    #[serde(default)]
+    pub labels: Option<BrickLabels>,
     /// Model of the brick's sessions; none for a brick the daemon runs itself (`watch`).
     #[serde(default)]
     pub model: String,
@@ -144,6 +148,44 @@ pub struct Brick {
     pub is_disabled: bool,
 }
 
+/// The name and the description of a brick as the master reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrickLabels {
+    pub name: Localized,
+    pub description: Localized,
+}
+
+/// A text in each language Atlas speaks.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Localized {
+    #[schemars(length(min = 1))]
+    pub fr: String,
+    #[schemars(length(min = 1))]
+    pub en: String,
+}
+
+impl Localized {
+    pub fn get(&self, language: Language) -> &str {
+        match language {
+            Language::Fr => &self.fr,
+            Language::En => &self.en,
+        }
+    }
+
+    fn trimmed(self) -> Self {
+        Self {
+            fr: self.fr.trim().to_owned(),
+            en: self.en.trim().to_owned(),
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        !self.fr.is_empty() && !self.en.is_empty()
+    }
+}
+
 /// What a `watch` brick waits for before it hands over the feedback of the merge requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -189,9 +231,27 @@ fn id_rule() -> String {
 }
 
 impl Brick {
+    /// The name the master reads, in `language`.
+    pub fn label_name(&self, language: Language) -> &str {
+        self.labels
+            .as_ref()
+            .map_or(&self.name, |labels| labels.name.get(language))
+    }
+
+    /// The description the master reads, in `language`.
+    pub fn label_description(&self, language: Language) -> &str {
+        self.labels
+            .as_ref()
+            .map_or(&self.description, |labels| labels.description.get(language))
+    }
+
     /// The brick with its free texts trimmed, or what is wrong with it.
     pub fn validated(mut self) -> Result<Self, Vec<Issue>> {
         self.description = self.description.trim().to_owned();
+        self.labels = self.labels.map(|labels| BrickLabels {
+            name: labels.name.trimmed(),
+            description: labels.description.trimmed(),
+        });
         self.instructions = self.instructions.trim().to_owned();
         self.command = self.command.map(|command| command.trim().to_owned());
 
@@ -203,6 +263,11 @@ impl Brick {
         };
         require(is_brick_id(&self.id), "id", &id_rule());
         require(!self.name.is_empty(), "name", &tr!("texte vide", "empty text"));
+        if let Some(labels) = &self.labels {
+            let empty = tr!("un texte par langue, fr et en", "one text per language, fr and en");
+            require(labels.name.is_complete(), "labels.name", &empty);
+            require(labels.description.is_complete(), "labels.description", &empty);
+        }
         require(
             !self.description.is_empty(),
             "description",
@@ -410,6 +475,23 @@ pub(crate) mod tests {
         assert!(brick.requires.is_empty() && !brick.subagents && !brick.fresh_session);
         assert!(brick.skills.is_empty() && brick.subagent_types.is_empty());
         assert_eq!(brick.command, None);
+    }
+
+    #[test]
+    fn speaks_to_the_master_in_his_language_and_falls_back_on_the_name() {
+        assert_eq!(brick(MINIMAL).expect("brick").label_name(Language::Fr), "Plan");
+        let labelled = brick(&format!(
+            "{MINIMAL}labels:\n  name: {{ fr: ' Plan détaillé ', en: Detailed plan }}\n  description: {{ fr: Un plan, en: A plan }}\n"
+        ))
+        .expect("brick");
+        assert_eq!(labelled.label_name(Language::Fr), "Plan détaillé");
+        assert_eq!(labelled.label_description(Language::En), "A plan");
+        let issues = brick(&format!(
+            "{MINIMAL}labels:\n  name: {{ fr: '', en: Plan }}\n  description: {{ fr: Un plan, en: A plan }}\n"
+        ))
+        .expect_err("issues");
+        let paths: Vec<&str> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(paths, ["labels.name"]);
     }
 
     #[test]
