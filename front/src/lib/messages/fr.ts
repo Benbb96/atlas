@@ -49,6 +49,10 @@ export const fr = {
     zoomOut: 'Dézoomer',
     showAll: 'Tout afficher',
   },
+  crash: {
+    message: "Atlas a rencontré une erreur d'affichage. Les agents continuent de travailler.",
+    reload: 'Recharger',
+  },
   gate: {
     starting: "Démarrage de l'usine...",
     retry: 'Réessayer',

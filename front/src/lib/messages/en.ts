@@ -49,6 +49,10 @@ export const en: Messages = {
     zoomOut: 'Zoom out',
     showAll: 'Show all',
   },
+  crash: {
+    message: 'Atlas hit a display error. The agents keep working.',
+    reload: 'Reload',
+  },
   gate: {
     starting: 'Starting the factory...',
     retry: 'Retry',
