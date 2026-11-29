@@ -101,7 +101,7 @@
           }
         },
         "baseBranch": {
-          "description": "Branch the work starts from, for example main. Absent: the current branch of the repository.",
+          "description": "Branch the work starts from, for example main, taken from origin freshly fetched. Absent: the branch checked out in the repository, also taken from origin.",
           "type": "string"
         }
       },
