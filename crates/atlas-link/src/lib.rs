@@ -30,6 +30,8 @@ pub enum LinkError {
     InvalidResponse,
     #[error("{}", tr!("le daemon a répondu {}", "the daemon answered {}", .0))]
     Status(u16),
+    #[error("{}", tr!("port illisible dans {} : {}", "unreadable port in {}: {}", .0, .1))]
+    InvalidPort(String, String),
 }
 
 /// Folder of Atlas on this machine: `ATLAS_HOME`, else `~/.atlas`.
@@ -53,12 +55,16 @@ struct PortOnly {
 }
 
 /// Port of `config.yml`, the default when the file is missing (first run) or does not set one.
-pub fn configured_port(home: &Path) -> u16 {
-    std::fs::read_to_string(config_path(home))
-        .ok()
-        .and_then(|source| serde_yaml_ng::from_str::<PortOnly>(&source).ok())
-        .and_then(|config| config.port)
-        .unwrap_or(DEFAULT_PORT)
+/// A port it cannot read is an error: the default would reach another daemon, or none, and hide
+/// why the configured one does not answer.
+pub fn configured_port(home: &Path) -> Result<u16, LinkError> {
+    let path = config_path(home);
+    let Ok(source) = std::fs::read_to_string(&path) else {
+        return Ok(DEFAULT_PORT);
+    };
+    serde_yaml_ng::from_str::<PortOnly>(&source)
+        .map(|config| config.port.unwrap_or(DEFAULT_PORT))
+        .map_err(|error| LinkError::InvalidPort(path.display().to_string(), error.to_string()))
 }
 
 pub fn daemon_url(port: u16) -> String {
@@ -300,9 +306,11 @@ mod tests {
     fn reads_the_port_of_the_configuration_and_of_an_address() {
         let home = std::env::temp_dir().join(format!("atlas-link-{}", std::process::id()));
         std::fs::create_dir_all(&home).expect("home");
-        assert_eq!(configured_port(&home), DEFAULT_PORT);
+        assert_eq!(configured_port(&home).expect("default"), DEFAULT_PORT);
         std::fs::write(config_path(&home), "port: 4400\nrepos: []\n").expect("config");
-        assert_eq!(configured_port(&home), 4400);
+        assert_eq!(configured_port(&home).expect("port"), 4400);
+        std::fs::write(config_path(&home), "port: 70000\n").expect("config");
+        assert!(configured_port(&home).is_err());
         std::fs::remove_dir_all(&home).expect("cleanup");
         assert_eq!(port_of("http://127.0.0.1:4317").expect("port"), 4317);
         assert!(port_of("nonsense").is_err());
