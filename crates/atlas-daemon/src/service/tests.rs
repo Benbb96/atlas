@@ -707,11 +707,8 @@ mod moving_through_the_workflow {
                 "https://github.com/cairn/api/pull/3"
             ]
         );
-        // Several merge requests: the master picks one from the session, not from a single link.
-        assert_eq!(
-            env.last_message().actions,
-            [MessageAction::Session, MessageAction::Archive]
-        );
+        // Merge requests Atlas reads: the daemon watches their feedback before the work is delivered.
+        assert_eq!(env.path(&agent.id)[6..], ["ship:done", "mr-watch:current"]);
     }
 
     #[tokio::test]
@@ -2539,6 +2536,7 @@ mod grouping_agents_into_features {
 mod following_merge_requests {
     use super::*;
     use crate::contract::{MergeRequestState, PipelineState};
+    use crate::forge::FailedJob;
     use crate::testing::{reading, thread};
 
     const MR: &str = "https://gitlab.com/team/shop/-/merge_requests/7";
@@ -2629,5 +2627,267 @@ mod following_merge_requests {
         .await;
         env.service.poll_merge_requests().await.expect("poll");
         assert_eq!(env.forge.reads(), 0);
+    }
+
+    /// Walks an agent of the default workflow to its ship, which opens the merge request `MR`.
+    async fn ship_the_merge_request(env: &Env) -> AgentRecord {
+        let agent = env.launch_default().await;
+        env.walk_to(&agent.id, "ship").await;
+        let input = env.fields_for("ship", &[("mrUrl", MR)]);
+        env.service.complete_step(&agent.id, input).await.expect("ship");
+        settle().await;
+        env.agent(&agent.id)
+    }
+
+    /// Polls, moves the clock past the quiet while, and polls again.
+    async fn poll_past_the_quiet(env: &Env) {
+        env.service.poll_merge_requests().await.expect("poll");
+        env.clock.advance_minutes(6);
+        env.service.poll_merge_requests().await.expect("poll");
+        settle().await;
+    }
+
+    fn fix_fields(env: &Env) -> CompleteStepInput {
+        env.fields_for("address-threads", &[])
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_pipeline_then_a_quiet_while_and_hands_over_the_open_threads() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        let sessions = env.terminals.count();
+        assert_eq!(agent.step_id, "mr-watch");
+        assert_eq!(agent.status, AgentStatus::Working);
+
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        let watching = env.agent(&agent.id);
+        assert_eq!(watching.status_reason.as_deref(), Some("pipeline en cours"));
+        // The daemon watches by itself: no Claude Code session is spent waiting.
+        assert_eq!(env.terminals.count(), sessions);
+
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "n1")],
+                ..reading()
+            }),
+        );
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        let quiet = env.agent(&agent.id);
+        assert_eq!(quiet.step_id, "mr-watch");
+        assert!(
+            quiet
+                .status_reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("pipeline verte, attend les retours jusqu'à "))
+        );
+
+        poll_past_the_quiet(&env).await;
+        assert_eq!(
+            env.path(&agent.id)[7..],
+            [
+                "mr-watch:done",
+                "address-threads:current",
+                "ship:upcoming",
+                "mr-watch#2:upcoming"
+            ]
+        );
+        let watch = &env.agent(&agent.id).steps[7];
+        assert_eq!(watch.findings, Some(1));
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        assert!(brief.contains("thread `d1`, src/lib.rs:12, by reviewer"), "{brief}");
+        assert!(brief.contains("  > Remarque d1"), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn closes_a_fix_only_once_each_thread_has_its_answer_then_converges() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "n1")],
+                ..reading()
+            }),
+        );
+        poll_past_the_quiet(&env).await;
+
+        assert_eq!(
+            refusal(env.service.complete_step(&agent.id, fix_fields(&env)).await),
+            "threads sans réponse : d1. Réponds à chacun avec reply_to_thread : ce qui est corrigé et dans quel commit, ou pourquoi tu le laisses."
+        );
+        assert_eq!(
+            refusal(env.service.reply_to_thread(&agent.id, "ghost", "?").await),
+            "thread inconnu : ghost. Les ids des threads ouverts sont dans la section feedback du dossier."
+        );
+        env.service
+            .reply_to_thread(&agent.id, "d1", "Renommé dans abc123.")
+            .await
+            .expect("reply");
+        assert_eq!(
+            env.forge.replies(),
+            [(
+                "d1".to_owned(),
+                "Renommé dans abc123.".to_owned(),
+                "answer-1".to_owned()
+            )]
+        );
+        env.service
+            .complete_step(&agent.id, fix_fields(&env))
+            .await
+            .expect("fix");
+        settle().await;
+        assert_eq!(env.agent(&agent.id).step_id, "ship");
+        env.service
+            .complete_step(&agent.id, env.fields_for("ship", &[("mrUrl", MR)]))
+            .await
+            .expect("ship again");
+        settle().await;
+        // The pass the loop planned is the one that follows the ship: no second one is added.
+        assert_eq!(env.path(&agent.id)[10..], ["mr-watch#2:current"]);
+
+        // The thread is still open, its last comment is the agent's answer: it waits for nobody.
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "answer-1")],
+                ..reading()
+            }),
+        );
+        env.clock.advance_ms(31_000);
+        poll_past_the_quiet(&env).await;
+        let delivered = env.agent(&agent.id);
+        assert_eq!(delivered.status, AgentStatus::Done);
+        assert_eq!(delivered.merge_requests[0].pending_threads().count(), 0);
+        assert_eq!(
+            env.last_message().text,
+            "La MR de PROJ-224 est ouverte et attend votre relecture."
+        );
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_failed_pipeline_at_once_and_counts_a_thread_answered_again() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Failed,
+                failed_jobs: vec![FailedJob {
+                    name: "lint".to_owned(),
+                    url: Some("https://gitlab.com/j/1".to_owned()),
+                }],
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        settle().await;
+        let fixing = env.agent(&agent.id);
+        assert_eq!(
+            (fixing.step_id.as_str(), fixing.steps[7].findings),
+            ("address-threads", Some(1))
+        );
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        assert!(brief.contains("- lint: https://gitlab.com/j/1"), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn gives_up_to_the_master_after_its_last_pass() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        let max_passes = env.catalogue()["mr-watch"].max_passes.expect("max passes");
+        for pass in 1..=max_passes {
+            env.forge.set(
+                MR,
+                Ok(ForgeReading {
+                    threads: vec![thread(&format!("d{pass}"), "n1")],
+                    ..reading()
+                }),
+            );
+            env.clock.advance_ms(31_000);
+            poll_past_the_quiet(&env).await;
+            if pass == max_passes {
+                break;
+            }
+            env.service
+                .reply_to_thread(&agent.id, &format!("d{pass}"), "ok")
+                .await
+                .expect("reply");
+            env.service
+                .complete_step(&agent.id, fix_fields(&env))
+                .await
+                .expect("fix");
+            settle().await;
+            env.service
+                .complete_step(&agent.id, env.fields_for("ship", &[("mrUrl", MR)]))
+                .await
+                .expect("ship");
+            settle().await;
+        }
+        // Nothing left in its workflow: the work is delivered, and the master told what remains.
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+        assert_eq!(
+            env.last_message().text,
+            "La MR de PROJ-224 est ouverte, mais 5 passes sur les retours des MRs sans converger : il en reste 1."
+        );
+    }
+
+    #[tokio::test]
+    async fn delivers_without_watching_once_the_master_disabled_the_brick() {
+        let env = Env::new();
+        let disable = CatalogueChange::Disable {
+            id: "mr-watch".to_owned(),
+        };
+        crate::catalogue::apply_change(&env.home, &env.catalogue(), &env.config.default_steps, &disable)
+            .expect("disable");
+        let agent = ship_the_merge_request(&env).await;
+        assert_eq!(agent.status, AgentStatus::Done);
+        assert!(!env.path(&agent.id).iter().any(|step| step.starts_with("mr-watch")));
+    }
+
+    #[tokio::test]
+    async fn hands_a_watch_that_never_settles_to_the_master_once() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                ..reading()
+            }),
+        );
+        env.clock.advance_minutes(121);
+        env.service.poll_merge_requests().await.expect("poll");
+        let held = env.agent(&agent.id);
+        assert_eq!(held.status, AgentStatus::Blocked);
+        assert_eq!(
+            held.status_reason.as_deref(),
+            Some("les MRs n'ont pas abouti en 120 min : lit les MRs")
+        );
+        // Resumed by the master, the watch goes on without a second alert.
+        env.service.resume(&agent.id, None).expect("resume");
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        let resumed = env.agent(&agent.id);
+        assert_eq!(
+            (resumed.status, resumed.status_reason.as_deref()),
+            (AgentStatus::Working, Some("pipeline en cours"))
+        );
+    }
+
+    #[tokio::test]
+    async fn goes_on_watching_after_a_restart_of_the_daemon() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.service.recover_after_restart().expect("recover");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
     }
 }

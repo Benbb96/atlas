@@ -160,6 +160,7 @@ impl Notifier for RecordingNotifier {
 #[derive(Default)]
 pub(crate) struct FakeForge {
     readings: Mutex<std::collections::HashMap<String, Result<ForgeReading, String>>>,
+    replies: Mutex<Vec<(String, String, String)>>,
     reads: AtomicUsize,
 }
 
@@ -180,6 +181,11 @@ impl FakeForge {
             .insert(Self::key(&reference), reading);
     }
 
+    /// Each answer posted: the thread, its body and the id the forge gave it.
+    pub(crate) fn replies(&self) -> Vec<(String, String, String)> {
+        self.replies.lock().expect("replies").clone()
+    }
+
     pub(crate) fn reads(&self) -> usize {
         self.reads.load(Ordering::SeqCst)
     }
@@ -196,6 +202,12 @@ impl ForgeClient for FakeForge {
             .cloned()
             .unwrap_or_else(|| Err("unknown merge request".to_owned()));
         Box::pin(async move { reading })
+    }
+    fn reply(&self, _merge_request: MergeRequestRef, thread_id: String, body: String) -> ForgeFuture<String> {
+        let mut replies = self.replies.lock().expect("replies");
+        let note_id = format!("answer-{}", replies.len() + 1);
+        replies.push((thread_id, body, note_id.clone()));
+        Box::pin(async move { Ok(note_id) })
     }
 }
 

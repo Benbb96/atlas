@@ -391,8 +391,10 @@ pub(crate) mod tests {
         assert_eq!(
             ids,
             [
+                "address-threads",
                 "correction",
                 "implementation",
+                "mr-watch",
                 "plan",
                 "qualification",
                 "rapport",
@@ -403,7 +405,7 @@ pub(crate) mod tests {
                 "tests"
             ]
         );
-        assert_eq!(catalogue["review"].fixed_by.as_deref(), Some("correction"));
+        assert_eq!(catalogue["review"].fixed_by, ["correction"]);
         // What the review bricks hand their sessions arrives with them.
         assert_eq!(catalogue["review"].skills, ["deep-review"]);
         assert!(
@@ -417,20 +419,12 @@ pub(crate) mod tests {
             &std::fs::read_to_string(home.path().join("bricks/brick.schema.json")).expect("schema"),
         )
         .expect("json");
-        // What an editor needs to catch a typo while a brick is written.
+        // What an editor needs to catch a typo while a brick is written. The model and the
+        // instructions are left out: a brick the daemon runs itself has neither.
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
             schema["required"],
-            serde_json::json!([
-                "id",
-                "name",
-                "description",
-                "model",
-                "session",
-                "thresholdMinutes",
-                "writes",
-                "instructions"
-            ])
+            serde_json::json!(["id", "name", "description", "session", "thresholdMinutes", "writes",])
         );
         assert_eq!(schema["properties"]["id"]["pattern"], "^[a-z][a-z0-9-]*$");
         assert_eq!(

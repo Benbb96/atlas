@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::clock::{Clock, iso};
@@ -79,8 +80,8 @@ pub struct MergeRequestRecord {
     /// The threads still open at the last reading.
     pub threads: Vec<ForgeThread>,
     pub failed_jobs: Vec<FailedJob>,
-    /// For each thread the agent answered, the id of its answer.
-    pub answers: BTreeMap<String, String>,
+    /// For each thread the agent answered, its last answer.
+    pub answers: BTreeMap<String, ThreadAnswer>,
     pub checked_at: Option<String>,
     pub read_error: Option<String>,
 }
@@ -88,10 +89,20 @@ pub struct MergeRequestRecord {
 impl MergeRequestRecord {
     /// Open threads waiting for an answer: never answered, or someone wrote after the answer.
     pub fn pending_threads(&self) -> impl Iterator<Item = &ForgeThread> {
-        self.threads
-            .iter()
-            .filter(|thread| self.answers.get(&thread.id) != Some(&thread.last_note_id))
+        self.threads.iter().filter(|thread| {
+            self.answers
+                .get(&thread.id)
+                .is_none_or(|answer| answer.note_id != thread.last_note_id)
+        })
     }
+}
+
+/// The agent's answer in a thread: the comment it posted, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadAnswer {
+    pub note_id: String,
+    pub answered_at: String,
 }
 
 /// What goes with the text of a chat message.
@@ -545,6 +556,27 @@ impl Store {
                 params![stamp, error, agent_id, url],
             )?,
         };
+        Ok(())
+    }
+
+    /// Remembers that the agent answered a thread with the comment `note_id`, now.
+    pub fn record_answer(&self, agent_id: &str, url: &str, thread_id: &str, note_id: &str) -> Result<()> {
+        let answer = ThreadAnswer {
+            note_id: note_id.to_owned(),
+            answered_at: self.stamp(),
+        };
+        let db = self.db();
+        let answers: String = db.query_row(
+            "SELECT answers FROM merge_requests WHERE agent_id = ? AND url = ?",
+            params![agent_id, url],
+            |row| row.get(0),
+        )?;
+        let mut answers: BTreeMap<String, ThreadAnswer> = serde_json::from_str(&answers).unwrap_or_default();
+        answers.insert(thread_id.to_owned(), answer);
+        db.execute(
+            "UPDATE merge_requests SET answers = ? WHERE agent_id = ? AND url = ?",
+            params![serde_json::to_string(&answers)?, agent_id, url],
+        )?;
         Ok(())
     }
 

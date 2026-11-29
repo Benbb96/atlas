@@ -123,6 +123,8 @@ pub type ForgeFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>
 /// What Atlas asks a forge. The real one runs `gh` or `glab`; the tests hand a fake.
 pub trait ForgeClient: Send + Sync {
     fn read(&self, merge_request: MergeRequestRef) -> ForgeFuture<ForgeReading>;
+    /// Posts `body` as an answer in the thread; returns the id of the new comment.
+    fn reply(&self, merge_request: MergeRequestRef, thread_id: String, body: String) -> ForgeFuture<String>;
 }
 
 /// The forge tools of the machine, run with the environment the agents get.
@@ -137,6 +139,50 @@ impl ForgeClient for CliForge {
             match merge_request.forge {
                 Forge::Github => read_github(&environment, &merge_request).await,
                 Forge::Gitlab => read_gitlab(&environment, &merge_request).await,
+            }
+        })
+    }
+
+    fn reply(&self, merge_request: MergeRequestRef, thread_id: String, body: String) -> ForgeFuture<String> {
+        let environment = self.environment.clone();
+        Box::pin(async move {
+            match merge_request.forge {
+                Forge::Github => {
+                    let request = json!({
+                        "query": GITHUB_REPLY,
+                        "variables": { "thread": thread_id, "body": body },
+                    });
+                    let answer = run_github(&environment, &merge_request, &request).await?;
+                    text_at(&answer, "/data/addPullRequestReviewThreadReply/comment/id")
+                        .ok_or_else(|| unexpected_answer("gh"))
+                }
+                Forge::Gitlab => {
+                    let path = format!(
+                        "{}/merge_requests/{}/discussions/{thread_id}/notes",
+                        gitlab_project(&merge_request),
+                        merge_request.number
+                    );
+                    let request = json!({ "body": body });
+                    let answer = run_cli(
+                        &environment,
+                        "glab",
+                        &[
+                            "api",
+                            "--hostname",
+                            &merge_request.host,
+                            "-X",
+                            "POST",
+                            &path,
+                            "--input",
+                            "-",
+                            "-H",
+                            "Content-Type: application/json",
+                        ],
+                        Some(request.to_string()),
+                    )
+                    .await?;
+                    id_at(&answer, "/id").ok_or_else(|| unexpected_answer("glab"))
+                }
             }
         })
     }
@@ -219,6 +265,10 @@ const GITHUB_READ: &str = "query($owner: String!, $name: String!, $number: Int!)
       } }
     }
   }
+}";
+
+const GITHUB_REPLY: &str = "mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } }
 }";
 
 /// A GraphQL request through `gh api`, its body on stdin so no free text goes through a command line.

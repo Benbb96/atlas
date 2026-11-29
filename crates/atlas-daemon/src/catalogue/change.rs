@@ -400,6 +400,10 @@ mod tests {
         assert!(!home.live.current()["rapport"].is_disabled);
         assert_eq!(refusal(home.check(&enable)), "la brique rapport est déjà en service");
 
+        // The watch of the merge requests needs the ship: it goes first.
+        home.apply(&disable("mr-watch")).expect("disable mr-watch");
+        home.apply(&disable("address-threads"))
+            .expect("disable address-threads");
         home.apply(&disable("ship")).expect("disable ship");
         home.apply(&disable("review")).expect("disable review");
         home.apply(&disable("correction")).expect("disable correction");

@@ -136,6 +136,29 @@
     }
   },
   {
+    "name": "reply_to_thread",
+    "description": "Answers a thread of one of your merge requests, as a comment in that thread: what you fixed and in which commit, or why you leave it as it is. Every thread the feedback section hands over gets its answer, through this tool only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Id of the thread, as the feedback section writes it between backquotes."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The answer, in Markdown, in the language of the thread."
+        }
+      },
+      "required": [
+        "threadId",
+        "body"
+      ]
+    }
+  },
+  {
     "name": "block",
     "description": "Reports an obstacle you cannot remove alone (access denied, missing tool, broken environment) after having tried. For a simple question to the master, use ask_user.",
     "inputSchema": {

@@ -772,6 +772,7 @@ mod mcp_servers {
                 "request_repo",
                 "propose_note",
                 "ask_user",
+                "reply_to_thread",
                 "block"
             ]
         );

@@ -207,6 +207,8 @@ struct Inner {
     pty_reports: mpsc::UnboundedSender<PtyReport>,
     next_token: AtomicU64,
     is_keeping_awake: AtomicBool,
+    /// For each agent whose watch sees every pipeline green: the commits it saw them on, and since when.
+    quiet_since: Mutex<HashMap<String, (String, DateTime<Utc>)>>,
 }
 
 pub const DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(1500);
@@ -243,6 +245,7 @@ impl AgentService {
             pty_reports,
             next_token: AtomicU64::new(1),
             is_keeping_awake: AtomicBool::new(false),
+            quiet_since: Mutex::new(HashMap::new()),
         }));
         let weak: Weak<Inner> = Arc::downgrade(&service.0);
         tokio::spawn(async move {
@@ -343,6 +346,10 @@ impl AgentService {
 
     fn live_sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<LiveSession>>> {
         self.0.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn quiet_since(&self) -> MutexGuard<'_, HashMap<String, (String, DateTime<Utc>)>> {
+        self.0.quiet_since.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn live(&self, agent_id: &str) -> Option<Arc<LiveSession>> {

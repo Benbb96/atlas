@@ -1,0 +1,21 @@
+id: mr-watch
+name: MR feedback
+description: >
+  Run by the daemon itself, without a session: waits for the pipelines of the agent's merge
+  requests, then, once every one is green, for a quiet while without a new comment, and hands
+  over the failed jobs and the threads waiting for an answer. The daemon adds it after each ship
+  and alternates it with address-threads and ship until nothing is left: disable it to deliver
+  without waiting for the feedback of the merge requests.
+session: watch
+# Past this, a pipeline that never ends or a merge request nobody can read goes to the master.
+thresholdMinutes: 120
+requires: [ship]
+follows: [ship]
+watch:
+  # Reviewers that come after the pipeline, bots included, get this long to have their say.
+  quietMinutes: 5
+maxPasses: 5
+# The fix, then the push that the next pass watches.
+fixedBy: [address-threads, ship]
+writes:
+  feedback: "For each merge request: its failed jobs and its threads waiting for an answer."

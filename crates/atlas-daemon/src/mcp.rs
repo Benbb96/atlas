@@ -141,6 +141,13 @@ struct Reason {
     reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyToThread {
+    thread_id: String,
+    body: String,
+}
+
 async fn call_agent_tool(service: &AgentService, agent_id: &str, tool: &str, input: Value) -> Result<String> {
     match tool {
         "next_step" => service.next_step_when_ready(agent_id).await,
@@ -180,6 +187,12 @@ async fn call_agent_tool(service: &AgentService, agent_id: &str, tool: &str, inp
             let input: Reason = arguments(tool, input)?;
             required("reason", &input.reason)?;
             service.block(agent_id, &input.reason)
+        }
+        "reply_to_thread" => {
+            let input: ReplyToThread = arguments(tool, input)?;
+            required("threadId", &input.thread_id)?;
+            required("body", &input.body)?;
+            service.reply_to_thread(agent_id, &input.thread_id, &input.body).await
         }
         _ => Err(Error::refusal(format!("MCP error -32602: Tool {tool} not found"))),
     }
@@ -599,7 +612,7 @@ mod tests {
 
     #[test]
     fn ships_every_tool_with_a_description_and_an_object_schema() {
-        for (tools, count) in [(&*AGENT_TOOLS, 7), (&*ORCHESTRATOR_TOOLS, 23)] {
+        for (tools, count) in [(&*AGENT_TOOLS, 8), (&*ORCHESTRATOR_TOOLS, 23)] {
             let tools = tools.as_array().expect("array");
             assert_eq!(tools.len(), count);
             for tool in tools {

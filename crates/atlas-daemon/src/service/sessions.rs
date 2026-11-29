@@ -68,6 +68,16 @@ impl AgentService {
         let agent = self.store().require_agent(agent_id)?;
         let step = self.require_current(&agent)?;
         let brick = &self.brick(&step.brick_id)?;
+        // The daemon runs the step itself: the reading of the merge requests moves it on.
+        if brick.watch.is_some() {
+            return self.update(
+                agent_id,
+                AgentPatch {
+                    status_reason: Some(Some(tr!("lit les MRs", "reading the MRs"))),
+                    ..AgentPatch::default()
+                },
+            );
+        }
         let own = match &step.session_id {
             Some(session_id) if !is_fresh => self.store().get_session(session_id)?,
             _ => None,
@@ -626,8 +636,14 @@ impl AgentService {
             if let Some(session_id) = &agent.live_session_id {
                 self.store().end_session(session_id, "daemon restarted")?;
             }
-            let was_working =
-                agent.status == AgentStatus::Working && agent.archived_at.is_none() && agent.current_step().is_some();
+            // A step the daemon runs itself needs no session: it goes on after the restart.
+            let is_watching = agent
+                .current_step()
+                .is_some_and(|step| self.brick(&step.brick_id).is_ok_and(|brick| brick.watch.is_some()));
+            let was_working = agent.status == AgentStatus::Working
+                && agent.archived_at.is_none()
+                && agent.current_step().is_some()
+                && !is_watching;
             let was_reopened = agent.is_reopened() && agent.archived_at.is_none();
             if agent.live_session_id.is_none() && !was_working && !was_reopened {
                 continue;

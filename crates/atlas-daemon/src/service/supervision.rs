@@ -103,7 +103,8 @@ impl AgentService {
                     continue;
                 }
             };
-            if !is_over_threshold(&brick, &agent, now) {
+            // A step the daemon runs itself raises its own alert: the orchestrator could do nothing with it.
+            if brick.watch.is_some() || !is_over_threshold(&brick, &agent, now) {
                 continue;
             }
             self.update(
