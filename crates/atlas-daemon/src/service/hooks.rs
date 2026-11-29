@@ -45,8 +45,15 @@ impl AgentService {
             }
         }
         let agent = self.store().require_agent(agent_id)?;
-        if matches!(agent.status, AgentStatus::Waiting | AgentStatus::Blocked) {
-            self.update(agent_id, self.back_to_work_patch(&agent))?;
+        match agent.status {
+            AgentStatus::Waiting | AgentStatus::Blocked => {
+                self.update(agent_id, self.back_to_work_patch(&agent))?;
+            }
+            // Asked something once its work is delivered: at work again until its turn ends.
+            AgentStatus::Done => {
+                self.update(agent_id, Self::working_patch())?;
+            }
+            AgentStatus::Working => {}
         }
         Ok(())
     }
@@ -58,8 +65,16 @@ impl AgentService {
     /// the stop is refused, none when the agent may stop.
     pub fn on_stop(&self, agent_id: &str, payload: &Value) -> Result<Option<&'static str>> {
         let agent = self.store().require_agent(agent_id)?;
-        if agent.status != AgentStatus::Working || agent.stop_blocks >= MAX_STOP_BLOCKS || has_background_work(payload)
-        {
+        // Woken again by its background tasks, the agent stays as it is until they are done.
+        if has_background_work(payload) {
+            return Ok(None);
+        }
+        // A reopened agent has no step to go back to: the turn it ends was all it was asked.
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+            return Ok(None);
+        }
+        if agent.status != AgentStatus::Working || agent.stop_blocks >= MAX_STOP_BLOCKS {
             return Ok(None);
         }
         self.update(

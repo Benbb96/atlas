@@ -18,6 +18,11 @@ impl AgentService {
     /// Stops the agent where it stands: its session closes, it stays on the board until resumed.
     pub fn stop(&self, agent_id: &str, reason: &str) -> Result<AgentRecord> {
         let agent = self.store().require_agent(agent_id)?;
+        // Stopping a reopened agent ends what it was asked: its work stays delivered.
+        if agent.is_reopened() {
+            self.close_session(agent_id, "stopped by the orchestrator", Duration::ZERO)?;
+            return self.delivered_again(agent_id);
+        }
         self.require_not_delivered(&agent)?;
         self.close_session(agent_id, "stopped by the orchestrator", Duration::ZERO)?;
         if let Some(pending) = self.approvals().remove(agent_id) {

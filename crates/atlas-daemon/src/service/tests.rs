@@ -1597,6 +1597,39 @@ mod sessions {
     }
 
     #[tokio::test]
+    async fn shows_a_delivered_agent_at_work_while_it_is_asked_something_then_delivered_again() {
+        let env = Env::new();
+        let agent = env.launch_with(&["tache"]).await;
+        env.close_step(&agent.id).await;
+        env.service.send_to_agent(&agent.id, "Une question.").expect("send");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        assert_eq!(
+            refusal(env.service.block(&agent.id, "rien")),
+            "le travail est déjà livré"
+        );
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+
+        // Its session still open: the orchestrator writes in it, then the master types in it.
+        env.service.send_to_agent(&agent.id, "Encore une.").expect("send");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.on_stop(&agent.id, &json!({})).expect("stop");
+        env.service
+            .on_user_prompt(&agent.id, Some("Et celle-ci ?"))
+            .expect("prompt");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.close(&agent.id).expect("close");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+
+        env.service.resume(&agent.id, None).expect("resume");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.stop(&agent.id, "assez").expect("stop");
+        let stopped = env.agent(&agent.id);
+        assert_eq!((stopped.status, stopped.status_reason), (AgentStatus::Done, None));
+        assert!(!env.service.has_live_session(&agent.id));
+    }
+
+    #[tokio::test]
     async fn reopens_the_last_session_of_a_delivered_agent() {
         let env = Env::new();
         let agent = env.launch_with(&["tache"]).await;

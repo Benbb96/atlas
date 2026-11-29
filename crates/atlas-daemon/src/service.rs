@@ -344,8 +344,9 @@ impl AgentService {
         }
     }
 
+    /// A reopened agent works without a step: what it is asked does not reopen its workflow.
     fn require_not_delivered(&self, agent: &AgentRecord) -> Result<()> {
-        if agent.status == AgentStatus::Done {
+        if agent.status == AgentStatus::Done || agent.current_step().is_none() {
             refuse!("le travail est déjà livré", "the work is already delivered");
         }
         Ok(())
@@ -357,6 +358,28 @@ impl AgentService {
             tokio::time::sleep(delay).await;
             action(service);
         });
+    }
+
+    /// The agent at work again, between two steps or once its workflow is over.
+    fn working_patch() -> AgentPatch {
+        AgentPatch {
+            status: Some(AgentStatus::Working),
+            status_reason: Some(None),
+            ..AgentPatch::default()
+        }
+    }
+
+    /// A reopened agent whose turn or session ended: its work stays delivered.
+    fn delivered_again(&self, agent_id: &str) -> Result<AgentRecord> {
+        self.update(
+            agent_id,
+            AgentPatch {
+                status: Some(AgentStatus::Done),
+                status_reason: Some(None),
+                waiting_since: Some(None),
+                ..AgentPatch::default()
+            },
+        )
     }
 
     fn update(&self, agent_id: &str, patch: AgentPatch) -> Result<AgentRecord> {

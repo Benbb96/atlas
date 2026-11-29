@@ -113,6 +113,11 @@ impl AgentRecord {
         self.steps.iter().find(|step| step.state == StepState::Current)
     }
 
+    /// Its workflow over, its session reopened for a task or a question: it works without a step.
+    pub fn is_reopened(&self) -> bool {
+        self.status != AgentStatus::Done && self.current_step().is_none()
+    }
+
     pub fn upcoming_steps(&self) -> impl Iterator<Item = &StepRecord> {
         self.steps.iter().filter(|step| step.state == StepState::Upcoming)
     }
