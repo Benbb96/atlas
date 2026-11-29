@@ -303,7 +303,8 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
     if ref_exists(repo_path, &format!("refs/heads/{}", request.new_branch)) {
         git(repo_path, &["worktree", "add", new_path, &request.new_branch])?;
     } else {
-        let mut args = vec!["worktree", "add", "-b", &request.new_branch, new_path];
+        // Never tracking the base: a push without a refspec would otherwise land on origin/<base>.
+        let mut args = vec!["worktree", "add", "--no-track", "-b", &request.new_branch, new_path];
         args.extend(start_point.as_deref());
         git(repo_path, &args)?;
     }
@@ -505,6 +506,17 @@ mod tests {
         // The local main is one commit behind: the work starts from what origin holds now.
         assert_eq!(head_commit(&workspace.path), Some(ahead));
         assert_ne!(head_commit(root.to_str().expect("utf8")), head_commit(&workspace.path));
+    }
+
+    #[test]
+    fn leaves_new_work_without_an_upstream_so_a_push_never_lands_on_the_base() {
+        let (_dir, root, _ahead) = repository_with_origin();
+        let workspace = prepare_workspace(&WorkspaceRequest {
+            base_branch: Some("main".into()),
+            ..request(&root, "wt")
+        })
+        .expect("workspace");
+        assert!(git(&workspace.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err());
     }
 
     #[test]
