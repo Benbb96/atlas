@@ -67,8 +67,13 @@ async fn stop_requested(stop: &Notify) {
     }
 }
 
+/// How long a new daemon waits for the one it replaces to let go of the home: that one stops
+/// answering before it has finished closing its connections.
+const HOME_LOCK_WAIT: Duration = Duration::from_secs(5);
+
 /// Keeps a second daemon off the registry of `home`: the lock lasts as long as the file stays open.
-fn lock_home(home: &Path) -> anyhow::Result<std::fs::File> {
+/// Waits up to `wait` for a daemon on its way out.
+async fn lock_home(home: &Path, wait: Duration) -> anyhow::Result<std::fs::File> {
     let path = home.join("daemon.lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -76,7 +81,24 @@ fn lock_home(home: &Path) -> anyhow::Result<std::fs::File> {
         .write(true)
         .open(&path)
         .with_context(|| tr!("ouverture de {}", "opening {}", path.display()))?;
-    match file.try_lock() {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            result => break lock_result(home, &path, file, result),
+        }
+    }
+}
+
+fn lock_result(
+    home: &Path,
+    path: &Path,
+    file: std::fs::File,
+    result: Result<(), std::fs::TryLockError>,
+) -> anyhow::Result<std::fs::File> {
+    match result {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => {
             anyhow::bail!(
@@ -99,7 +121,7 @@ pub async fn run(home: PathBuf) -> anyhow::Result<()> {
     let config = load_config(&home)?;
     // Both are taken before the registry is touched: recovering after a restart ends every session
     // on record, which a daemon still running on this home must never see happen under it.
-    let _home_lock = lock_home(&home)?;
+    let _home_lock = lock_home(&home, HOME_LOCK_WAIT).await?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -236,13 +258,32 @@ mod tests {
         }
     }
 
-    #[test]
-    fn refuses_a_home_another_daemon_holds() {
+    #[tokio::test]
+    async fn refuses_a_home_another_daemon_holds() {
         let home = tempfile::tempdir().expect("home");
-        let held = lock_home(home.path()).expect("first lock");
-        let refused = lock_home(home.path()).expect_err("second lock").to_string();
+        let held = lock_home(home.path(), Duration::ZERO).await.expect("first lock");
+        let refused = lock_home(home.path(), Duration::ZERO)
+            .await
+            .expect_err("second lock")
+            .to_string();
         assert!(refused.contains("un autre daemon"), "{refused}");
         drop(held);
-        lock_home(home.path()).expect("lock once released");
+        lock_home(home.path(), Duration::ZERO)
+            .await
+            .expect("lock once released");
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_daemon_on_its_way_out() {
+        let home = tempfile::tempdir().expect("home");
+        let held = lock_home(home.path(), Duration::ZERO).await.expect("first lock");
+        let leaving = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(held);
+        });
+        lock_home(home.path(), Duration::from_secs(5))
+            .await
+            .expect("lock once let go");
+        leaving.await.expect("left");
     }
 }
