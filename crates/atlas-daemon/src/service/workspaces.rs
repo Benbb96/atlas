@@ -204,6 +204,8 @@ impl AgentService {
             })
             .await?;
         self.assert_folder_free(&workspace.path, Some(agent_id))?;
+        // Read again past the fetch: a workflow change meanwhile may have made another step current.
+        let agent = self.store().require_agent(agent_id)?;
 
         if agent.owns_worktree {
             discard_workspace(
