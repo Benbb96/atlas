@@ -422,7 +422,7 @@ pub fn hook_output(service: &AgentService, event: &str, agent_id: &str, payload:
     let context = |event_name: &str, context: String| json!({ "hookSpecificOutput": { "hookEventName": event_name, "additionalContext": context } });
     Ok(match event {
         "stop" => service
-            .on_stop(agent_id)?
+            .on_stop(agent_id, payload)?
             .map(|reason| json!({ "decision": "block", "reason": reason })),
         "notification" => {
             service.on_idle(agent_id)?;

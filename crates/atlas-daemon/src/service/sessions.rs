@@ -348,7 +348,9 @@ impl AgentService {
                 },
             )?;
         }
-        if agent.status == AgentStatus::Working {
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+        } else if agent.status == AgentStatus::Working {
             self.send_wakeup(Wakeup::Anomaly(Anomaly::SessionDied {
                 agent_id: agent_id.to_owned(),
                 exit_code: code,
@@ -450,12 +452,19 @@ impl AgentService {
     }
 
     /// Types a message into the agent's session, as the master would: it is queued if the agent is
-    /// busy. Without an open session, the session reopens and gets the message as it starts.
+    /// busy. Without an open session, the session reopens and gets the message as it starts. An
+    /// agent waiting for an answer or held gets one: it is back to work, as when the master types.
     pub fn send_to_agent(&self, agent_id: &str, text: &str) -> Result<AgentRecord> {
-        let agent = self.store().require_agent(agent_id)?;
+        let mut agent = self.store().require_agent(agent_id)?;
+        if matches!(agent.status, AgentStatus::Waiting | AgentStatus::Blocked) {
+            agent = self.update(agent_id, self.back_to_work_patch(&agent))?;
+        }
         let Some(live) = self.live(agent_id) else {
             return self.resume(agent_id, Some(text.to_owned()));
         };
+        if agent.status == AgentStatus::Done {
+            agent = self.update(agent_id, Self::working_patch())?;
+        }
         live.state().atlas_prompts.push(text.to_owned());
         // Pasted, so a line break does not send half the message; Enter goes once the paste is read.
         live.process
@@ -555,7 +564,12 @@ impl AgentService {
                 );
             };
             let prompt = prompt.unwrap_or_else(|| RESUME_PROMPT.to_owned());
-            return self.start_session(&agent, last, &self.brick(&last.brick_id)?, prompt, Some(session.id));
+            let reopened = self.start_session(&agent, last, &self.brick(&last.brick_id)?, prompt, Some(session.id))?;
+            // Back at work for what it is asked, until its turn ends.
+            if reopened.status == AgentStatus::Done {
+                return self.update(agent_id, Self::working_patch());
+            }
+            return Ok(reopened);
         }
         // A blocked agent whose session is reopened goes back to work: held before a step, or stopped.
         if agent.status == AgentStatus::Blocked {
@@ -585,7 +599,9 @@ impl AgentService {
         let agent = self.store().require_agent(agent_id)?;
         let has_session = self.has_live_session(agent_id);
         self.close_session(agent_id, "closed by the master", Duration::ZERO)?;
-        if has_session && agent.status == AgentStatus::Working && agent.current_step().is_some() {
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+        } else if has_session && agent.status == AgentStatus::Working && agent.current_step().is_some() {
             self.update(
                 agent_id,
                 AgentPatch {
@@ -612,14 +628,19 @@ impl AgentService {
             }
             let was_working =
                 agent.status == AgentStatus::Working && agent.archived_at.is_none() && agent.current_step().is_some();
-            if agent.live_session_id.is_none() && !was_working {
+            let was_reopened = agent.is_reopened() && agent.archived_at.is_none();
+            if agent.live_session_id.is_none() && !was_working && !was_reopened {
                 continue;
             }
             let mut patch = AgentPatch {
                 live_session_id: Some(None),
                 ..AgentPatch::default()
             };
-            if was_working {
+            if was_reopened {
+                patch.status = Some(AgentStatus::Done);
+                patch.status_reason = Some(None);
+                patch.waiting_since = Some(None);
+            } else if was_working {
                 patch.status = Some(AgentStatus::Blocked);
                 patch.status_reason = Some(Some(restart_reason()));
                 patch.waiting_since = Some(Some(iso(self.now())));

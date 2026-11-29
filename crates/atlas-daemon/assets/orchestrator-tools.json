@@ -409,7 +409,7 @@
   },
   {
     "name": "send_to_agent",
-    "description": "Writes a message in the session of an agent, as if the master typed it: an instruction, a piece of information learnt since its launch. Agent busy: the message waits for the end of its turn. Session closed: it reopens with this message.",
+    "description": "Writes a message in the session of an agent, as if the master typed it: an instruction, a piece of information learnt since its launch. Agent busy: the message waits for the end of its turn. Session closed: it reopens with this message. An agent waiting for an answer or held takes it as one and goes back to work.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::sessions::{PASTE_SUBMIT_DELAY, quote_argument};
 use super::steps::field_text;
@@ -1514,16 +1514,33 @@ mod the_stop_hook {
         for _ in 0..3 {
             assert!(
                 env.service
-                    .on_stop(&agent.id)
+                    .on_stop(&agent.id, &json!({}))
                     .expect("stop")
                     .expect("refused")
                     .starts_with("Your Atlas step is not closed")
             );
         }
-        assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
         // Any sign of progress gives the agent its chances back.
         env.service.next_step(&agent.id).expect("brief");
-        assert!(env.service.on_stop(&agent.id).expect("stop").is_some());
+        assert!(env.service.on_stop(&agent.id, &json!({})).expect("stop").is_some());
+    }
+
+    #[tokio::test]
+    async fn lets_an_agent_stop_to_wait_for_its_background_tasks() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        let waiting = json!({ "background_tasks": [
+            { "id": "t1", "type": "subagent", "status": "running", "agent_type": "minos" },
+            { "id": "t2", "type": "shell", "status": "completed", "command": "cargo test" },
+        ] });
+        for _ in 0..5 {
+            assert_eq!(env.service.on_stop(&agent.id, &waiting).expect("stop"), None);
+        }
+        assert_eq!(env.agent(&agent.id).stop_blocks, 0);
+        // Once they are all finished, the turn that ends leaves the step open again.
+        let finished = json!({ "background_tasks": [{ "id": "t1", "type": "subagent", "status": "completed" }] });
+        assert!(env.service.on_stop(&agent.id, &finished).expect("stop").is_some());
     }
 
     #[tokio::test]
@@ -1531,7 +1548,7 @@ mod the_stop_hook {
         let env = Env::new();
         let agent = env.launch_default().await;
         env.service.ask_user(&agent.id, "Question").expect("ask");
-        assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
     }
 }
 
@@ -1577,6 +1594,39 @@ mod sessions {
         );
         env.service.resume(&agent.id, None).expect("resume");
         assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+    }
+
+    #[tokio::test]
+    async fn shows_a_delivered_agent_at_work_while_it_is_asked_something_then_delivered_again() {
+        let env = Env::new();
+        let agent = env.launch_with(&["tache"]).await;
+        env.close_step(&agent.id).await;
+        env.service.send_to_agent(&agent.id, "Une question.").expect("send");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        assert_eq!(
+            refusal(env.service.block(&agent.id, "rien")),
+            "le travail est déjà livré"
+        );
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+
+        // Its session still open: the orchestrator writes in it, then the master types in it.
+        env.service.send_to_agent(&agent.id, "Encore une.").expect("send");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.on_stop(&agent.id, &json!({})).expect("stop");
+        env.service
+            .on_user_prompt(&agent.id, Some("Et celle-ci ?"))
+            .expect("prompt");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.close(&agent.id).expect("close");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+
+        env.service.resume(&agent.id, None).expect("resume");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.stop(&agent.id, "assez").expect("stop");
+        let stopped = env.agent(&agent.id);
+        assert_eq!((stopped.status, stopped.status_reason), (AgentStatus::Done, None));
+        assert!(!env.service.has_live_session(&agent.id));
     }
 
     #[tokio::test]
@@ -1679,7 +1729,7 @@ mod sessions {
     }
 
     #[tokio::test]
-    async fn types_a_message_into_the_session_which_is_not_taken_for_the_master_answering() {
+    async fn types_a_message_into_the_session_which_answers_an_agent_waiting_for_one() {
         let env = Env::new();
         let agent = env.launch_default().await;
         env.service.ask_user(&agent.id, "Question").expect("ask");
@@ -1693,11 +1743,14 @@ mod sessions {
         env.service
             .on_user_prompt(&agent.id, Some("Le délai est de\n7 jours."))
             .expect("prompt");
-        assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
+        let answered = env.agent(&agent.id);
+        assert_eq!((answered.status, answered.waiting_since), (AgentStatus::Working, None));
 
         // Without an open session, the session reopens and gets the message as it starts, whole:
-        // a command line would cut it at its line break.
+        // a command line would cut it at its line break. The agent waiting for it is answered too.
+        env.service.ask_user(&agent.id, "Autre question").expect("ask");
         env.service.close(&agent.id).expect("close");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
         env.service
             .send_to_agent(&agent.id, "Reprends\nle \"plan\".")
             .expect("send");
@@ -1707,6 +1760,7 @@ mod sessions {
         );
         let brief = env.service.on_session_start(&agent.id).expect("brief");
         assert!(brief.ends_with("closed:\nReprends\nle \"plan\"."), "{brief}");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
     }
 
     #[tokio::test]
