@@ -59,10 +59,12 @@ pub fn collapse_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Makes free text safe as part of a command-line prompt: one line, no double quote (Windows).
+/// Makes free text safe as part of a command-line prompt: one line, no double quote and no
+/// percent sign, which `cmd.exe` would expand as a variable even inside quotes (Windows).
 pub fn to_command_line_text(value: &str) -> String {
     collapse_whitespace(value)
         .replace('"', "'")
+        .replace('%', " percent")
         .chars()
         .take(COMMAND_LINE_TEXT_CHARS)
         .collect()
@@ -95,6 +97,7 @@ mod tests {
     #[test]
     fn makes_text_fit_for_a_command_line() {
         assert_eq!(to_command_line_text("  a \"quoted\"\n line "), "a 'quoted' line");
+        assert_eq!(to_command_line_text("50% of %PATH%"), "50 percent of  percentPATH percent");
         assert_eq!(
             to_command_line_text(&"é".repeat(400)).chars().count(),
             COMMAND_LINE_TEXT_CHARS
