@@ -132,7 +132,7 @@ launches.
 
 | OS | Specifics |
 | --- | --- |
-| macOS | Native notifications |
+| macOS | Native notifications. While an agent is still in its workflow, `caffeinate` keeps the Mac from sleeping on idle |
 | Linux | Packaged as `.deb` and `.rpm` (no AppImage: the daemon outlives the shell, an AppImage's mount does not). Notifications through `notify-send` (package `libnotify-bin`). Closing the window quits the interface, the daemon and its agents carry on: a desktop without a tray (stock GNOME) would have no way to bring a hidden window back. A `setup` command runs under `sh`, which is `dash` on Debian and Ubuntu: no `source`, no `[[ ]]`. Started from the desktop menu, Atlas may not see the `PATH` of your terminal: give `claudeCommand` an absolute path if `claude` is not found |
 | Windows | Terminal through ConPTY; `claude.exe` (native installer) is started directly, a `claude.cmd` (npm) goes through `cmd.exe` |
 
