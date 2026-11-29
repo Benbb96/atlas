@@ -118,6 +118,8 @@ export const fr = {
     emptyThread: 'Nouvelle conversation. Donnez un ticket, une idée ou une question.',
     thinking: 'Réfléchit',
     thinkingSpoken: "L'orchestrateur réfléchit",
+    resize: "Redimensionner le panneau de l'orchestrateur",
+    resizeHint: 'Glisser pour redimensionner, double-cliquer pour revenir à la largeur par défaut',
   },
   composer: {
     mentionListLabel: 'Agents à mentionner',

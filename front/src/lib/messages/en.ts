@@ -118,6 +118,8 @@ export const en: Messages = {
     emptyThread: 'New conversation. Give a ticket, an idea or a question.',
     thinking: 'Thinking',
     thinkingSpoken: 'The orchestrator is thinking',
+    resize: 'Resize the orchestrator panel',
+    resizeHint: 'Drag to resize, double-click to restore the default width',
   },
   composer: {
     mentionListLabel: 'Agents to mention',
