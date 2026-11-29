@@ -70,6 +70,13 @@ const COMPONENTS: Components = {
       <Mentions>{children}</Mentions>
     </em>
   ),
+  // The table scrolls inside its own frame: squeezed into the width of the pane, its columns
+  // would break their words one letter per line.
+  table: ({ children }) => (
+    <div className="atlas-markdown-table">
+      <table>{children}</table>
+    </div>
+  ),
   td: ({ children }) => (
     <td>
       <Mentions>{children}</Mentions>

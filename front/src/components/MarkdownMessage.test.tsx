@@ -23,6 +23,13 @@ describe('MarkdownMessage', () => {
     expect(container.textContent).not.toContain('**');
   });
 
+  it('frames a table so it scrolls instead of squeezing its columns', () => {
+    const { container } = renderMarkdown('| Fichier | Rôle |\n| --- | --- |\n| `a.ts` | entrée |');
+    const table = container.querySelector('.atlas-markdown-table > table');
+    expect(table?.querySelectorAll('th')).toHaveLength(2);
+    expect(table?.querySelector('td code')?.textContent).toBe('a.ts');
+  });
+
   it('opens links in a new tab without giving the page access to the opener', () => {
     renderMarkdown('La [MR](https://gitlab.example.com/mr/1) est ouverte.');
     const link = screen.getByRole('link', { name: 'MR' });
