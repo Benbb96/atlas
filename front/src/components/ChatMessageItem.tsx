@@ -39,7 +39,13 @@ function CopyButton({ text }: { text: string }): ReactElement {
   }, [isCopied]);
 
   const copy = (): void => {
-    navigator.clipboard.writeText(text).then(
+    // Missing outside a secure context or in an old webview: the copy fails instead of throwing.
+    const clipboard = navigator.clipboard as Clipboard | undefined;
+    if (clipboard === undefined) {
+      setIsCopied(false);
+      return;
+    }
+    clipboard.writeText(text).then(
       () => setIsCopied(true),
       () => setIsCopied(false),
     );

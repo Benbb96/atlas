@@ -46,6 +46,21 @@ describe('ChatMessageItem', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps the copy button as it was when the clipboard API is missing', () => {
+    vi.stubGlobal('navigator', {});
+    render(
+      <ChatMessageItem
+        message={{ id: 'm6', role: 'assistant', kind: 'text', text: 'Agent lancé.', card: null, actions: [], agentId: null, createdAt: '2026-11-22T20:00:00.000Z' }}
+        now={Date.parse('2026-11-22T20:05:00.000Z')}
+        agents={[]}
+        onOpenAgent={() => {}}
+      />,
+    );
+    expect(() => fireEvent.click(screen.getByRole('button', { name: 'Copier' }))).not.toThrow();
+    expect(screen.getByRole('button', { name: 'Copier' })).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
   it('shows when the message was sent', () => {
     const sent = new Date(2026, 10, 22, 21, 42);
     render(
