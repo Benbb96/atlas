@@ -533,6 +533,8 @@ impl AgentService {
                 pass: step.pass,
             })
             .collect();
+        // Built before the first write: a brick gone meanwhile refuses the change, not half of it.
+        let upcoming = self.continue_passes(&kept, self.new_steps(brick_ids, None)?)?;
         if let Some(current) = current.filter(|_| !is_current_started) {
             self.store().update_step(
                 &current.id,
@@ -542,7 +544,6 @@ impl AgentService {
                 },
             )?;
         }
-        let upcoming = self.continue_passes(&kept, self.new_steps(brick_ids, None)?)?;
         self.store().replace_upcoming_steps(agent_id, &dropped, &upcoming)?;
         if is_current_started {
             return Ok(false);
@@ -699,6 +700,9 @@ impl AgentService {
         if !issues.is_empty() {
             refuse!("parcours refusé : {}", "workflow refused: {}", issues.join(" ; "));
         }
+        // Every brick is found before the session closes: one gone meanwhile refuses the jump
+        // instead of leaving the agent at work with no step.
+        self.new_steps(brick_ids, None)?;
         self.close_session(agent_id, "moved on by the orchestrator", Duration::ZERO)?;
         if let Some(current) = agent.current_step() {
             self.store().update_step(
