@@ -20,6 +20,7 @@ use crate::contract::{AgentStatus, MessageAction, TERMINAL_SCROLLBACK_LINES};
 use crate::error::{Error, Result, refuse};
 use crate::language::tr;
 use crate::prompts::{NEW_STEP_PROMPT, RESUME_PROMPT, command_prompt, launch_prompt};
+use crate::server::agent_token;
 use crate::store::{AgentPatch, AgentRecord, NewSession, StepPatch, StepRecord};
 use crate::terminal::{INITIAL_SIZE, MAX_SIZE, SpawnRequest, Utf8Chunks};
 use crate::workflow::withheld_tools;
@@ -116,7 +117,7 @@ impl AgentService {
         write_atlas_mcp_config(
             &mcp_config,
             &format!("{}/mcp/agent/{}", deps.daemon_url, agent.id),
-            &deps.token,
+            &agent_token(&deps.token, &agent.id),
         )?;
         write_agent_settings(&settings, &deps.hook_executable)?;
         Ok((
@@ -182,11 +183,12 @@ impl AgentService {
         args.extend(deps.config.agent_args.iter().cloned());
         // --add-dir is variadic: without the separator it swallows the prompt.
         args.extend(["--".to_owned(), prompt.clone()]);
+        let session_token = agent_token(&deps.token, &agent.id);
         let env = claude_env(
             &deps.environment,
             &[
                 ("ATLAS_URL", &deps.daemon_url),
-                ("ATLAS_TOKEN", &deps.token),
+                ("ATLAS_TOKEN", &session_token),
                 ("ATLAS_AGENT_ID", &agent.id),
                 ("ATLAS_SESSION_ID", &session_id),
             ],

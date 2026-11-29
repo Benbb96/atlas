@@ -555,6 +555,63 @@ mod daemon_lifecycle {
         );
         waiting.await.expect("stop requested");
     }
+
+    #[tokio::test]
+    async fn lets_an_agent_reach_its_own_routes_and_nothing_else() {
+        let factory = factory();
+        let agent = factory.launched().await;
+        let other = factory
+            .env
+            .launch(CreateAgentInput {
+                ticket_ref: "PROJ-225".to_owned(),
+                ..factory.env.launch_input()
+            })
+            .await;
+        let send = |path: String, agent_header: Option<String>, secret: String| {
+            let mut request = axum::http::Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(HOST, HOST_HEADER)
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, format!("Bearer {secret}"));
+            if let Some(agent_id) = agent_header {
+                request = request.header("x-atlas-agent", agent_id);
+            }
+            let router = factory.router.clone();
+            let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+            async move {
+                router
+                    .oneshot(request.body(Body::from(ping)).expect("request"))
+                    .await
+                    .expect("response")
+                    .status()
+            }
+        };
+        let secret = crate::server::agent_token(TOKEN, &agent.id);
+        assert_eq!(
+            send(format!("/mcp/agent/{}", agent.id), None, secret.clone()).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("/hooks/notification".to_owned(), Some(agent.id.clone()), secret.clone()).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(format!("/mcp/agent/{}", other.id), None, secret.clone()).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send("/hooks/notification".to_owned(), Some(other.id.clone()), secret.clone()).await,
+            StatusCode::UNAUTHORIZED
+        );
+        for path in ["/mcp/orchestrator", "/api/daemon/stop", "/api/messages"] {
+            assert_eq!(
+                send(path.to_owned(), None, secret.clone()).await,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+    }
 }
 
 mod hooks_endpoint {

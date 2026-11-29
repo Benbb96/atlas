@@ -82,7 +82,10 @@ mod launching_an_agent {
         assert!(session.prompt().contains("PROJ-224") && !session.prompt().contains('"'));
         assert_eq!(
             (session.env("ATLAS_AGENT_ID"), session.env("ATLAS_TOKEN")),
-            (Some(agent.id.as_str()), Some("secret"))
+            (
+                Some(agent.id.as_str()),
+                Some(crate::server::agent_token("secret", &agent.id).as_str())
+            )
         );
         assert_eq!(session.env("ATLAS_SESSION_ID"), agent.live_session_id.as_deref());
         assert_eq!(
@@ -296,7 +299,10 @@ mod launching_an_agent {
             mcp["mcpServers"]["atlas"]["url"],
             format!("{DAEMON_URL}/mcp/agent/{}", agent.id)
         );
-        assert_eq!(mcp["mcpServers"]["atlas"]["headers"]["Authorization"], "Bearer secret");
+        assert_eq!(
+            mcp["mcpServers"]["atlas"]["headers"]["Authorization"],
+            format!("Bearer {}", crate::server::agent_token("secret", &agent.id))
+        );
         let settings = read_json(Path::new(session.arg("--settings").expect("settings")));
         let hooks = settings["hooks"].as_object().expect("hooks");
         assert_eq!(

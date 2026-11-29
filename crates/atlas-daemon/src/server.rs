@@ -42,8 +42,8 @@ pub struct ServerDeps {
     pub store: Store,
     pub service: AgentService,
     pub orchestrator: Orchestrator,
-    /// Shared secret the desktop shell, the agents' MCP client and the hooks present; keeps other
-    /// local programs and any browser out.
+    /// Secret of the master, held by the desktop shell and the orchestrator; keeps other local
+    /// programs and any browser out. The agents get one derived from it (`agent_token`).
     pub token: String,
     /// Told when a client that owns the token asks the daemon to stop, such as the desktop shell.
     pub stop: Arc<Notify>,
@@ -88,9 +88,46 @@ fn is_shell_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|(_, authority)| PAGE_HOSTS.contains(&hostname(authority.split('/').next().unwrap_or_default())))
 }
 
+/// The secret of one agent's sessions. It opens that agent's hooks and MCP endpoint and nothing
+/// else, so an agent, or a script it runs, can neither act as the master nor as another agent.
+pub(crate) fn agent_token(token: &str, agent_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("atlas-agent\n{token}\n{agent_id}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn bearer(request: &Request) -> Option<&str> {
+    request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+}
+
+/// Whether the request carries the secret of the agent it is about, on a route an agent session calls.
+fn holds_agent_token(request: &Request, token: &str) -> bool {
+    let path = request.uri().path();
+    let agent_id = if let Some(agent_id) = path.strip_prefix("/mcp/agent/") {
+        Some(agent_id)
+    } else if path.starts_with("/hooks/") {
+        request
+            .headers()
+            .get("x-atlas-agent")
+            .and_then(|value| value.to_str().ok())
+    } else {
+        None
+    };
+    agent_id.is_some_and(|agent_id| {
+        !agent_id.is_empty()
+            && !agent_id.contains('/')
+            && bearer(request) == Some(agent_token(token, agent_id).as_str())
+    })
+}
+
 fn holds_token(request: &Request, token: &str) -> bool {
-    let headers = request.headers();
-    if headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()) == Some(format!("Bearer {token}").as_str()) {
+    if bearer(request) == Some(token) {
         return true;
     }
     // A page cannot set a header on a WebSocket: the shell gives the token in the address instead.
@@ -175,7 +212,7 @@ async fn local_only(request: Request, next: Next) -> Response {
 
 /// Refuses a client that does not hold the shared secret of this machine.
 async fn token_only(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if !holds_token(&request, &state.token) {
+    if !holds_token(&request, &state.token) && !holds_agent_token(&request, &state.token) {
         return missing_token();
     }
     next.run(request).await
