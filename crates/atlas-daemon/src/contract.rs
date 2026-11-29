@@ -112,6 +112,23 @@ pub struct AgentStepView {
     /// Milliseconds spent waiting for the master during the step.
     pub wait_ms: i64,
     pub usage: Option<StepUsage>,
+    /// Tools called during the step, its subagents included; none until the step is closed.
+    pub tool_calls: Option<u32>,
+    /// Review steps: findings at the threshold reported by the pass.
+    pub findings: Option<u32>,
+    /// What the step delivered: the fields its brick asks of `complete_step`, in the brick's
+    /// order. The report is left out, sent apart as the agent's report.
+    pub delivered: Vec<StepField>,
+}
+
+/// One field a step handed over as it closed.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepField {
+    pub name: String,
+    /// Markdown, written by the agent.
+    pub text: String,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -122,6 +139,130 @@ pub struct AgentReport {
     pub step_name: String,
     pub markdown: String,
     pub written_at: String,
+}
+
+/// A piece of work several agents deliver together, such as an epic: the board draws it as a frame.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureView {
+    pub id: String,
+    pub title: String,
+    /// Reference of the epic in the tracker, when there is one.
+    pub epic_ref: Option<String>,
+}
+
+/// A forge Atlas reads merge requests from.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Forge {
+    Github,
+    Gitlab,
+}
+
+impl Forge {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Github, Self::Gitlab]
+            .into_iter()
+            .find(|forge| forge.as_str() == value)
+    }
+}
+
+/// Where a merge request stands on its forge.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeRequestState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+impl MergeRequestState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Draft => "draft",
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Open, Self::Draft, Self::Merged, Self::Closed]
+            .into_iter()
+            .find(|state| state.as_str() == value)
+    }
+
+    /// Merged or closed: nothing more happens on it.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Merged | Self::Closed)
+    }
+}
+
+/// The checks of the last commit of a merge request, all of them taken together.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PipelineState {
+    /// No pipeline for the last commit, or none yet.
+    None,
+    Running,
+    Success,
+    Failed,
+    Canceled,
+}
+
+impl PipelineState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Running => "running",
+            Self::Success => "success",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::None, Self::Running, Self::Success, Self::Failed, Self::Canceled]
+            .into_iter()
+            .find(|state| state.as_str() == value)
+    }
+}
+
+/// A merge request of an agent, as the board shows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeRequestView {
+    pub url: String,
+    /// None for a link of a forge Atlas does not read: it is only shown.
+    pub forge: Option<Forge>,
+    /// Path of the project on the forge, or the host of a forge Atlas does not read.
+    pub project: String,
+    pub number: Option<u64>,
+    /// What the forge last said, none until Atlas has read it or for a forge it does not read.
+    pub title: Option<String>,
+    pub state: Option<MergeRequestState>,
+    pub pipeline: Option<PipelineState>,
+    /// Threads still open that wait for an answer: new ones, or answered ones someone wrote in since.
+    pub pending_threads: u32,
+    /// Threads still open that the agent answered, with nothing written since.
+    pub answered_threads: u32,
+    /// ISO date of the last reading, none before the first.
+    pub checked_at: Option<String>,
+    /// Why the last reading failed (forge tool missing, access refused), none when it worked.
+    pub read_error: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -148,11 +289,14 @@ pub struct AgentView {
     pub step_started_at: String,
     /// ISO date the agent started waiting, none when not waiting.
     pub waiting_since: Option<String>,
-    pub mr_url: Option<String>,
+    /// Merge requests the agent opened or was given, one per repository, in the order they came.
+    pub merge_requests: Vec<MergeRequestView>,
     /// Session currently attached to the agent's terminal, none when closed.
     pub live_session_id: Option<String>,
     /// Latest rendering written for the master, shown without reopening the session.
     pub report: Option<AgentReport>,
+    /// The feature the orchestrator put the agent in, none for a work on its own.
+    pub feature: Option<FeatureView>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -184,6 +328,9 @@ pub enum MessageKind {
     Decision,
     /// The upcoming steps of an agent changed.
     Workflow,
+    /// An agent opened merge requests, or was given one to work on: the card follows them live.
+    #[serde(rename = "merge-request")]
+    MergeRequest,
 }
 
 impl MessageKind {
@@ -193,13 +340,20 @@ impl MessageKind {
             Self::Launch => "launch",
             Self::Decision => "decision",
             Self::Workflow => "workflow",
+            Self::MergeRequest => "merge-request",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [Self::Text, Self::Launch, Self::Decision, Self::Workflow]
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
+        [
+            Self::Text,
+            Self::Launch,
+            Self::Decision,
+            Self::Workflow,
+            Self::MergeRequest,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
     }
 }
 
@@ -217,6 +371,9 @@ pub struct CardStep {
 pub struct MessageCard {
     pub ticket_ref: String,
     pub steps: Vec<CardStep>,
+    /// Links of the merge requests a merge request card follows, none for the other cards.
+    #[serde(default)]
+    pub merge_requests: Vec<String>,
 }
 
 /// A change to the master's catalogue in `~/.atlas`, proposed by the orchestrator and applied only
@@ -315,9 +472,17 @@ pub struct ChatMessage {
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BrickSummary {
     pub id: String,
     pub name: String,
+    pub description: String,
+    /// Out of service: offered to no new workflow, nor added by the daemon.
+    pub is_disabled: bool,
+    /// Run by the daemon itself: the watch of the merge requests.
+    pub is_watch: bool,
+    /// Review and watch bricks: passes allowed before the master is asked.
+    pub max_passes: Option<u32>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -334,6 +499,16 @@ pub struct Snapshot {
     pub messages: Vec<ChatMessage>,
     /// True while the orchestrator is thinking, so a client that connects mid-run shows it.
     pub orchestrator_busy: bool,
+    /// True while `caffeinate` keeps the machine awake for the agents still in their workflow.
+    pub is_keeping_awake: bool,
+}
+
+/// Body of `POST /api/bricks/:id/enabled`: the master puts a brick out of service or back in.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrickEnabledInput {
+    pub is_enabled: bool,
 }
 
 /// Body of `POST /api/language`: the language the master picks for the whole factory.
@@ -365,6 +540,12 @@ pub enum ServerEvent {
     Orchestrator {
         busy: bool,
     },
+    /// `caffeinate` started or stopped keeping the machine awake.
+    #[serde(rename = "keepingAwake")]
+    KeepingAwake {
+        #[serde(rename = "isKeepingAwake")]
+        is_keeping_awake: bool,
+    },
     /// The master started a new conversation: the client empties the chat thread.
     Reset,
 }
@@ -393,6 +574,43 @@ pub enum TerminalClientEvent {
 pub struct DaemonHealth {
     pub name: &'static str,
     pub version: &'static str,
+}
+
+/// A tool of the machine Atlas relies on, as `GET /api/tools` checks it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolId {
+    /// Claude Code, which runs every session and the orchestrator.
+    Claude,
+    /// Keeps the machine awake while agents work.
+    Caffeinate,
+    /// Reads and answers the merge requests of GitHub.
+    Gh,
+    /// Reads and answers the merge requests of GitLab.
+    Glab,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolState {
+    Ready,
+    /// Installed, but signed in to no host: a forge tool that cannot read anything.
+    SignedOut,
+    /// Not found, or it fails to start.
+    Unavailable,
+    /// The tool does not exist on this system.
+    Unsupported,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolView {
+    pub id: ToolId,
+    pub state: ToolState,
+    /// What the tool said: its version, the accounts it holds, or why it fails.
+    pub detail: Option<String>,
 }
 
 /// A project Atlas can launch agents in.
@@ -592,6 +810,10 @@ pub struct CreateAgentInput {
     /// Existing branch to work on, local or remote; absent means a new branch.
     #[serde(default)]
     pub branch: Option<String>,
+    /// Branch the work starts from, instead of the project's. With `branch`, that branch is
+    /// created from it when it exists nowhere.
+    #[serde(default)]
+    pub base_branch: Option<String>,
     /// Existing worktree to work in.
     #[serde(default)]
     pub worktree_path: Option<String>,
@@ -609,6 +831,9 @@ pub struct CreateAgentInput {
     /// Merge request the work is about, for a review of an existing MR.
     #[serde(default)]
     pub mr_url: Option<String>,
+    /// Feature the agent joins, created beforehand.
+    #[serde(default)]
+    pub feature_id: Option<String>,
 }
 
 fn is_url(value: &str) -> bool {
@@ -634,10 +859,12 @@ impl CreateAgentInput {
         let trimmed = |value: Option<String>| value.map(|text| text.trim().to_owned());
         self.reason = trimmed(self.reason);
         self.branch = trimmed(self.branch);
+        self.base_branch = trimmed(self.base_branch);
         self.worktree_path = trimmed(self.worktree_path);
         self.branch_type = trimmed(self.branch_type);
         self.branch_name = trimmed(self.branch_name);
         self.task_model = trimmed(self.task_model);
+        self.feature_id = trimmed(self.feature_id);
         self.ticket_ref = self.ticket_ref.trim().to_owned();
         non_empty("ticketRef", &Some(self.ticket_ref.clone()));
         non_empty("title", &self.title);
@@ -645,9 +872,11 @@ impl CreateAgentInput {
         non_empty("repoPath", &self.repo_path);
         non_empty("reason", &self.reason);
         non_empty("branch", &self.branch);
+        non_empty("baseBranch", &self.base_branch);
         non_empty("worktreePath", &self.worktree_path);
         non_empty("branchName", &self.branch_name);
         non_empty("taskModel", &self.task_model);
+        non_empty("featureId", &self.feature_id);
         if let Some(steps) = &self.steps {
             if steps.is_empty() {
                 issues.push(Issue::new("steps", &tr!("au moins une brique", "at least one brick")));
@@ -834,6 +1063,7 @@ mod tests {
             cache_read_tokens: 5600,
             cache_write_tokens: 78,
         });
+        record.steps[0].tool_calls = Some(42);
         record.steps[0]
             .output
             .get_or_insert_default()
@@ -845,6 +1075,7 @@ mod tests {
             kind: MessageKind::Launch,
             text: "Lancé avec le parcours par défaut.".into(),
             card: Some(MessageCard {
+                merge_requests: Vec::new(),
                 ticket_ref: agent.ticket_ref.clone(),
                 steps: vec![CardStep {
                     name: "Review".into(),
@@ -886,10 +1117,15 @@ mod tests {
             bricks: vec![BrickSummary {
                 id: "review".into(),
                 name: "Review".into(),
+                description: "Relit le travail.".into(),
+                is_disabled: false,
+                is_watch: false,
+                max_passes: Some(3),
             }],
             agents: vec![agent.clone()],
             messages: vec![message.clone(), plain],
             orchestrator_busy: true,
+            is_keeping_awake: true,
         };
         let sample = json!({
             "health": DaemonHealth { name: DAEMON_NAME, version: "0.1.0" },
@@ -939,6 +1175,7 @@ mod tests {
                 ServerEvent::Archived { agent_id: agent.id.clone() },
                 ServerEvent::Message { message: Box::new(message) },
                 ServerEvent::Orchestrator { busy: false },
+                ServerEvent::KeepingAwake { is_keeping_awake: true },
                 ServerEvent::Reset,
             ],
             "terminalEvents": [
@@ -985,8 +1222,14 @@ mod tests {
             declare::<AgentStatus>(&config),
             declare::<StepState>(&config),
             declare::<StepUsage>(&config),
+            declare::<StepField>(&config),
             declare::<AgentStepView>(&config),
             declare::<AgentReport>(&config),
+            declare::<FeatureView>(&config),
+            declare::<Forge>(&config),
+            declare::<MergeRequestState>(&config),
+            declare::<PipelineState>(&config),
+            declare::<MergeRequestView>(&config),
             declare::<AgentView>(&config),
             declare::<SessionView>(&config),
             declare::<MessageKind>(&config),
@@ -999,11 +1242,15 @@ mod tests {
             declare::<MessageRole>(&config),
             declare::<ChatMessage>(&config),
             declare::<BrickSummary>(&config),
+            declare::<BrickEnabledInput>(&config),
             declare::<Snapshot>(&config),
             declare::<ServerEvent>(&config),
             declare::<TerminalServerEvent>(&config),
             declare::<TerminalClientEvent>(&config),
             declare::<DaemonHealth>(&config),
+            declare::<ToolId>(&config),
+            declare::<ToolState>(&config),
+            declare::<ToolView>(&config),
             declare::<RepoView>(&config),
             declare::<PostMessageInput>(&config),
         ];

@@ -12,7 +12,8 @@ use crate::store::{AgentRecord, NewAgent};
 use crate::text::to_camel_case;
 use crate::workflow::{command_placeholders, workflow_issues};
 
-use super::{AgentService, blocking};
+use super::AgentService;
+use super::workspaces::discard_workspace;
 
 const DEFAULT_BRANCH_TYPE: &str = "feat";
 
@@ -45,6 +46,9 @@ impl AgentService {
 
     pub async fn launch(&self, input: CreateAgentInput) -> Result<AgentRecord> {
         let repo = self.projects().resolve_for_launch(&input)?;
+        if let Some(feature_id) = &input.feature_id {
+            self.require_feature(feature_id)?;
+        }
         let brick_ids = input
             .steps
             .clone()
@@ -80,10 +84,13 @@ impl AgentService {
         let in_place = input.in_place.unwrap_or(false);
         let request = WorkspaceRequest {
             repo_path: repo.path.clone(),
-            base_branch: repo.base_branch.clone(),
+            base_branch: input.base_branch.clone().or_else(|| repo.base_branch.clone()),
             new_worktree_path: self.new_worktree_path(&[&input.ticket_ref])?,
             new_branch: self.new_branch_name(&input),
             branch: input.branch.clone(),
+            // A base named at launch says where a branch found nowhere starts: the master chose
+            // its name, often the same across several repositories.
+            create_missing_branch: input.base_branch.is_some(),
             worktree_path: input.worktree_path.clone(),
             in_place,
             // Work that never commits (a review, an analysis) gets a folder, not a branch of its own.
@@ -104,7 +111,8 @@ impl AgentService {
         self.assert_folder_free(&workspace.path, None)?;
         self.trust(&workspace.repo_root);
 
-        let mut steps = self.new_steps(&brick_ids, input.task_model.as_deref())?;
+        // Two review passes asked for at launch are the first and the second, not twice the first.
+        let mut steps = self.continue_passes(&[], self.new_steps(&brick_ids, input.task_model.as_deref())?)?;
         for (index, step) in steps.iter_mut().enumerate() {
             match index.cmp(&start_index) {
                 std::cmp::Ordering::Less => step.state = StepState::External,
@@ -122,6 +130,7 @@ impl AgentService {
             note: input.note,
             owns_worktree: workspace.is_created,
             mr_url: input.mr_url,
+            feature_id: input.feature_id,
             steps,
         });
         let agent = match created {
@@ -129,26 +138,42 @@ impl AgentService {
             Err(error) => {
                 // Nobody would ever find the folder Atlas just made for an agent that does not exist.
                 if workspace.is_created {
-                    let (repo_path, path, branch) =
-                        (repo.path.clone(), workspace.path.clone(), workspace.branch.clone());
-                    blocking(move || foundry_git::discard_workspace(&repo_path, &path, &branch)).await?;
+                    discard_workspace(repo.path.clone(), workspace.path.clone(), workspace.branch.clone()).await?;
                 }
                 return Err(error);
             }
         };
-        self.post_card(
+        // The agent exists from here on: what fails now is logged, and its session opens anyway,
+        // since an agent shown at work without one would never move.
+        let announced = self.post_card(
             MessageKind::Launch,
             &agent,
             input.reason.as_deref().unwrap_or(&tr!(
                 "Lancé avec le parcours par défaut.",
                 "Launched with the default workflow."
             )),
-        )?;
-        self.start_setup(
-            &agent.id,
-            self.projects().find_by_path(&repo.path)?.as_ref(),
-            &workspace,
-        )?;
+        );
+        let followed = match agent.merge_requests.first() {
+            Some(merge_request) => self.post_merge_request_card(
+                &agent,
+                vec![merge_request.url.clone()],
+                &tr!("{} travaille sur cette MR.", "{} works on this MR.", agent.ticket_ref),
+            ),
+            None => Ok(()),
+        };
+        let installing = self
+            .projects()
+            .find_by_path(&repo.path)
+            .and_then(|project| self.start_setup(&agent.id, project.as_ref(), &workspace));
+        for error in [announced.err(), followed.err(), installing.err()]
+            .into_iter()
+            .flatten()
+        {
+            tracing::error!(
+                "{}",
+                tr!("lancement de {} : {error}", "launch of {}: {error}", agent.ticket_ref)
+            );
+        }
         // A session that cannot open leaves the agent blocked, with the reason and a way to resume:
         // its folder and its workflow are ready, only Claude Code is missing.
         self.open_step_session_safely(&agent.id)?;

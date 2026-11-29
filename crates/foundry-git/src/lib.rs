@@ -11,12 +11,21 @@ use std::process::Command;
 
 /// Runs `git -C <repo_path> <args>` and returns its trimmed standard output.
 fn git(repo_path: &str, args: &[&str]) -> Result<String, WorkspaceError> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(repo_path)
         .args(args)
         // Nobody sits at this terminal: a remote asking for a password fails instead of waiting for ever.
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Started from a process without a visible console, git would flash a window of its own.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
         .output()
         .map_err(|error| WorkspaceError::Git(format!("git introuvable : {error}")))?;
     if !output.status.success() {
@@ -28,6 +37,21 @@ fn git(repo_path: &str, args: &[&str]) -> Result<String, WorkspaceError> {
 
 fn ref_exists(repo_path: &str, reference: &str) -> bool {
     git(repo_path, &["rev-parse", "--verify", "--quiet", reference]).is_ok()
+}
+
+/// Key of the mark a branch created here carries in the repository's config. Kept by git itself,
+/// it outlives the caller's memory, and `git branch -d` takes it away with the branch.
+fn created_mark(branch: &str) -> String {
+    format!("branch.{branch}.foundryCreated")
+}
+
+/// Marks `branch` as created here; unmarked, it is only ever left in place, never deleted.
+fn mark_created(repo_path: &str, branch: &str) {
+    let _ = git(repo_path, &["config", "--bool", &created_mark(branch), "true"]);
+}
+
+fn is_marked_created(repo_path: &str, branch: &str) -> bool {
+    git(repo_path, &["config", "--bool", "--get", &created_mark(branch)]).is_ok_and(|value| value == "true")
 }
 
 /// Why a working folder could not be found or created.
@@ -106,6 +130,9 @@ pub struct WorkspaceRequest {
     pub new_branch: String,
     /// Existing branch to work on, local or only on the remote.
     pub branch: Option<String>,
+    /// `branch` is created from the base when it exists nowhere, instead of being refused: for a
+    /// name the master chose, shared by several repositories.
+    pub create_missing_branch: bool,
     /// Existing worktree to work in.
     pub worktree_path: Option<String>,
     /// Work in the main working tree of the repository.
@@ -116,7 +143,8 @@ pub struct WorkspaceRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    /// Main working tree of the repository, even when `repo_path` is itself a linked worktree.
+    /// Main working tree of the repository, even when `repo_path` is itself a linked worktree; the
+    /// repository itself when it is bare.
     pub repo_root: String,
     /// Folder the work happens in.
     pub path: String,
@@ -149,15 +177,32 @@ fn absolute(path: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(path))
 }
 
+/// The branch checked out in the main working tree (or the HEAD of a bare repository), else the
+/// default branch of `origin`: a detached head names no branch, and "HEAD" stored as the base
+/// would compare the work to whatever commit that folder sits on later.
+fn default_base_branch(repo_root: &str) -> Result<String, WorkspaceError> {
+    if let Ok(branch) = git(repo_root, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        return Ok(branch);
+    }
+    git(
+        repo_root,
+        &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .ok()
+    .and_then(|remote| remote.strip_prefix("origin/").map(str::to_owned))
+    .ok_or(WorkspaceError::MainWorktreeDetached)
+}
+
 /// Finds or creates the folder a piece of work happens in:
 /// - `in_place`: the main working tree, on the branch checked out there;
 /// - `worktree_path`: that existing worktree;
 /// - `branch`: the worktree where it is already checked out, else a new worktree on it, taking the
-///   branch from the remote when it only exists there;
+///   branch from the remote when it only exists there, or creating it like a new branch when
+///   `create_missing_branch` says so;
 /// - `is_detached`: a new worktree with no branch, at the base;
 /// - nothing: the worktree where `new_branch` is already checked out, else a new worktree on it,
-///   started from `origin/<base_branch>` freshly fetched, from the local base when there is no
-///   remote, or from the branch checked out.
+///   started from `origin/<base>` freshly fetched, from the local base when there is no remote;
+///   the base is `base_branch`, else the branch checked out in the main working tree.
 pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, WorkspaceError> {
     let repo_path = request.repo_path.as_str();
     let named = [request.branch.as_deref(), request.base_branch.as_deref()];
@@ -173,19 +218,19 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
             branch: invalid.to_owned(),
         });
     }
-    let common_dir = git(repo_path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    let repo_root = Path::new(&common_dir)
-        .parent()
-        .map(|parent| parent.to_string_lossy().into_owned())
-        .unwrap_or(common_dir);
     // A worktree whose folder was deleted by hand stays on git's list with its branch: forgotten
     // first, so the work never lands in a folder that is gone.
     let _ = git(repo_path, &["worktree", "prune"]);
     let worktrees = parse_worktree_list(&git(repo_path, &["worktree", "list", "--porcelain"])?);
     let main = worktrees.first();
+    // Git lists the main working tree first, or the repository itself when it is bare: the parent
+    // of the git folder is neither for a bare repository or a git folder kept apart.
+    let repo_root = main
+        .map(|entry| entry.path.clone())
+        .ok_or_else(|| WorkspaceError::Git("git worktree list : aucun dossier".to_owned()))?;
     let base_branch = match &request.base_branch {
         Some(base) => base.clone(),
-        None => git(&repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        None => default_base_branch(&repo_root)?,
     };
     let existing = |entry: &WorktreeEntry, branch: &str| Workspace {
         repo_root: repo_root.clone(),
@@ -268,33 +313,30 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
             git(repo_path, &["worktree", "add", new_path, branch])?;
         } else {
             let _ = git(repo_path, &["fetch", "--quiet", "origin", branch]);
-            if !ref_exists(repo_path, &format!("refs/remotes/origin/{branch}")) {
+            if ref_exists(repo_path, &format!("refs/remotes/origin/{branch}")) {
+                let remote = format!("origin/{branch}");
+                git(
+                    repo_path,
+                    &["worktree", "add", "--track", "-b", branch, new_path, &remote],
+                )?;
+            } else if request.create_missing_branch {
+                // Never tracking the base: a push without a refspec would otherwise land on origin/<base>.
+                let start_point = start_point(repo_path, &base_branch);
+                git(
+                    repo_path,
+                    &["worktree", "add", "--no-track", "-b", branch, new_path, &start_point],
+                )?;
+            } else {
                 return Err(WorkspaceError::BranchNotFound { branch: branch.clone() });
             }
-            let remote = format!("origin/{branch}");
-            git(
-                repo_path,
-                &["worktree", "add", "--track", "-b", branch, new_path, &remote],
-            )?;
+            mark_created(repo_path, branch);
         }
         return Ok(created(branch));
     }
 
-    let start_point = request.base_branch.as_ref().map(|base| {
-        // Offline, what origin held at the last fetch is still closer to it than a local branch
-        // nobody pulls.
-        if git(repo_path, &["fetch", "--quiet", "origin", base]).is_ok()
-            || ref_exists(repo_path, &format!("refs/remotes/origin/{base}"))
-        {
-            format!("origin/{base}")
-        } else {
-            base.clone()
-        }
-    });
+    let start_point = start_point(repo_path, &base_branch);
     if request.is_detached {
-        let mut args = vec!["worktree", "add", "--detach", new_path];
-        args.extend(start_point.as_deref());
-        git(repo_path, &args)?;
+        git(repo_path, &["worktree", "add", "--detach", new_path, &start_point])?;
         return Ok(created(""));
     }
     if let Some(open) = open_worktree(&request.new_branch)? {
@@ -303,20 +345,57 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
     if ref_exists(repo_path, &format!("refs/heads/{}", request.new_branch)) {
         git(repo_path, &["worktree", "add", new_path, &request.new_branch])?;
     } else {
-        let mut args = vec!["worktree", "add", "-b", &request.new_branch, new_path];
-        args.extend(start_point.as_deref());
-        git(repo_path, &args)?;
+        // Never tracking the base: a push without a refspec would otherwise land on origin/<base>.
+        git(
+            repo_path,
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-b",
+                &request.new_branch,
+                new_path,
+                &start_point,
+            ],
+        )?;
+        mark_created(repo_path, &request.new_branch);
     }
     Ok(created(&request.new_branch))
 }
 
-/// Removes a worktree created by `prepare_workspace` and no longer used, with its branch. Best
-/// effort and never forced: a folder with uncommitted files, or a branch holding commits found
-/// nowhere else, stays, since something in it may still matter to its owner.
-pub fn discard_workspace(repo_path: &str, path: &str, branch: &str) {
-    if git(repo_path, &["worktree", "remove", path]).is_ok() && !branch.is_empty() {
+/// Where a new branch starts: its base freshly fetched from origin. The base deduced from the main
+/// folder is fetched like a named one: a local branch nobody pulls would start the work far behind
+/// origin. Offline, what origin held at the last fetch is still closer to it. A fetch that succeeds
+/// proves nothing: a bare clone keeps no remote-tracking branch.
+fn start_point(repo_path: &str, base_branch: &str) -> String {
+    let _ = git(repo_path, &["fetch", "--quiet", "origin", base_branch]);
+    if ref_exists(repo_path, &format!("refs/remotes/origin/{base_branch}")) {
+        format!("origin/{base_branch}")
+    } else {
+        base_branch.to_owned()
+    }
+}
+
+/// Removes a worktree created by `prepare_workspace` and no longer used, with its branch when
+/// `prepare_workspace` created that branch too: one that existed before belongs to its owner. Best
+/// effort: a folder with uncommitted files, or a branch holding commits found nowhere else, stays,
+/// since something in it may still matter to its owner. The error is a folder git would not remove
+/// for another reason, left on disk for its caller to report.
+pub fn discard_workspace(repo_path: &str, path: &str, branch: &str) -> Result<(), WorkspaceError> {
+    if !Path::new(path).exists() {
+        // Deleted by hand: git only has to forget it, which frees its branch.
+        let _ = git(repo_path, &["worktree", "prune"]);
+    } else if git(repo_path, &["worktree", "remove", path]).is_err() {
+        if !is_tree_clean(path) {
+            return Ok(());
+        }
+        // Nothing uncommitted, yet git refuses: a folder holding submodules is only removed by force.
+        git(repo_path, &["worktree", "remove", "--force", path])?;
+    }
+    if !branch.is_empty() && is_marked_created(repo_path, branch) {
         let _ = git(repo_path, &["branch", "-d", branch]);
     }
+    Ok(())
 }
 
 /// Whether everything in the folder is committed; true when git cannot tell, so a broken git never traps its caller.
@@ -428,6 +507,33 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_root_and_base_of_a_bare_repository_holding_worktrees() {
+        let (_dir, root) = repository();
+        let base = root.parent().expect("parent").to_path_buf();
+        let bare = base.join("project.git");
+        run(
+            &base,
+            &[
+                "clone",
+                "--quiet",
+                "--bare",
+                root.to_str().expect("utf8"),
+                bare.to_str().expect("utf8"),
+            ],
+        );
+        let checkout = base.join("checkout");
+        run(
+            &bare,
+            &["worktree", "add", "--quiet", checkout.to_str().expect("utf8"), "main"],
+        );
+        let bare = PathBuf::from(run(&bare, &["rev-parse", "--path-format=absolute", "--git-dir"]));
+        let workspace = prepare_workspace(&request(&checkout, "wt")).expect("workspace");
+        assert_eq!(workspace.repo_root, bare.to_string_lossy());
+        assert_eq!(workspace.base_branch, "main");
+        assert!(workspace.is_created);
+    }
+
+    #[test]
     fn creates_a_detached_worktree_for_work_that_never_commits() {
         let (_dir, root) = repository();
         let workspace = prepare_workspace(&WorkspaceRequest {
@@ -453,6 +559,11 @@ mod tests {
         .expect("workspace");
         assert_eq!(workspace.branch, "fix/existing");
         assert!(workspace.is_created);
+        // The folder was made here, the branch was not: it stays with its owner.
+        let repo = root.to_string_lossy().into_owned();
+        discard_workspace(&repo, &workspace.path, &workspace.branch).expect("discarded");
+        assert!(!Path::new(&workspace.path).exists());
+        assert!(ref_exists(&repo, "refs/heads/fix/existing"));
     }
 
     /// The repository of `repository()` with an `origin` that holds one more commit on `main`
@@ -505,6 +616,51 @@ mod tests {
         // The local main is one commit behind: the work starts from what origin holds now.
         assert_eq!(head_commit(&workspace.path), Some(ahead));
         assert_ne!(head_commit(root.to_str().expect("utf8")), head_commit(&workspace.path));
+    }
+
+    #[test]
+    fn starts_new_work_from_origin_when_the_base_is_the_branch_checked_out() {
+        let (_dir, root, ahead) = repository_with_origin();
+        let workspace = prepare_workspace(&request(&root, "wt")).expect("workspace");
+        assert_eq!(workspace.base_branch, "main");
+        assert_eq!(head_commit(&workspace.path), Some(ahead.clone()));
+        let detached = prepare_workspace(&WorkspaceRequest {
+            is_detached: true,
+            ..request(&root, "detached")
+        })
+        .expect("detached workspace");
+        assert_eq!(head_commit(&detached.path), Some(ahead));
+    }
+
+    #[test]
+    fn leaves_new_work_without_an_upstream_so_a_push_never_lands_on_the_base() {
+        let (_dir, root, _ahead) = repository_with_origin();
+        let workspace = prepare_workspace(&WorkspaceRequest {
+            base_branch: Some("main".into()),
+            ..request(&root, "wt")
+        })
+        .expect("workspace");
+        assert!(git(&workspace.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err());
+    }
+
+    #[test]
+    fn takes_the_default_branch_of_origin_as_base_when_the_main_folder_is_detached() {
+        let (_dir, root, _ahead) = repository_with_origin();
+        run(&root, &["fetch", "--quiet", "origin"]);
+        run(&root, &["remote", "set-head", "origin", "--auto"]);
+        run(&root, &["checkout", "--quiet", "--detach"]);
+        let workspace = prepare_workspace(&request(&root, "wt")).expect("workspace");
+        assert_eq!(workspace.base_branch, "main");
+    }
+
+    #[test]
+    fn refuses_a_detached_main_folder_when_nothing_names_a_base() {
+        let (_dir, root) = repository();
+        run(&root, &["checkout", "--quiet", "--detach"]);
+        assert_eq!(
+            prepare_workspace(&request(&root, "wt")),
+            Err(WorkspaceError::MainWorktreeDetached)
+        );
     }
 
     #[test]
@@ -584,6 +740,45 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_missing_branch_from_the_base_freshly_fetched_when_asked() {
+        let (_dir, root, ahead) = repository_with_origin();
+        let workspace = prepare_workspace(&WorkspaceRequest {
+            branch: Some("feat/shared-name".into()),
+            create_missing_branch: true,
+            base_branch: Some("main".into()),
+            ..request(&root, "wt")
+        })
+        .expect("workspace");
+        assert_eq!(
+            (
+                workspace.branch.as_str(),
+                workspace.base_branch.as_str(),
+                workspace.is_created
+            ),
+            ("feat/shared-name", "main", true)
+        );
+        assert_eq!(head_commit(&workspace.path), Some(ahead));
+        assert!(git(&workspace.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err());
+
+        // A branch that exists is still taken as it is, not started again from the base.
+        let (_dir, root, _) = repository_with_origin();
+        let workspace = prepare_workspace(&WorkspaceRequest {
+            branch: Some("fix/remote-only".into()),
+            create_missing_branch: true,
+            base_branch: Some("main".into()),
+            ..request(&root, "wt")
+        })
+        .expect("workspace");
+        assert_eq!(
+            run(
+                Path::new(&workspace.path),
+                &["rev-parse", "--abbrev-ref", "@{upstream}"]
+            ),
+            "origin/fix/remote-only"
+        );
+    }
+
+    #[test]
     fn works_in_place_only_on_the_branch_checked_out_there() {
         let (_dir, root) = repository();
         let in_place = WorkspaceRequest {
@@ -655,15 +850,50 @@ mod tests {
         let (_dir, root) = repository();
         let repo = root.to_string_lossy().into_owned();
         let clean = prepare_workspace(&request(&root, "clean")).expect("clean");
-        discard_workspace(&repo, &clean.path, &clean.branch);
+        discard_workspace(&repo, &clean.path, &clean.branch).expect("discarded");
         assert!(!Path::new(&clean.path).exists());
         assert!(!ref_exists(&repo, "refs/heads/feat/T-1/work"));
+        assert!(!is_marked_created(&repo, "feat/T-1/work"));
 
         let dirty = prepare_workspace(&request(&root, "dirty")).expect("dirty");
         std::fs::write(Path::new(&dirty.path).join("draft.txt"), "work").expect("write");
         assert!(!is_tree_clean(&dirty.path));
-        discard_workspace(&repo, &dirty.path, &dirty.branch);
+        discard_workspace(&repo, &dirty.path, &dirty.branch).expect("kept");
         assert!(Path::new(&dirty.path).exists());
+    }
+
+    #[test]
+    fn discards_a_clean_worktree_holding_a_submodule_and_one_deleted_by_hand() {
+        let (_dir, root) = repository();
+        let (_sub_dir, sub) = repository();
+        let repo = root.to_string_lossy().into_owned();
+        let workspace = prepare_workspace(&request(&root, "wt")).expect("workspace");
+        let folder = Path::new(&workspace.path);
+        run(
+            folder,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+                sub.to_str().expect("utf8"),
+                "sub",
+            ],
+        );
+        run(folder, &["commit", "--quiet", "-m", "submodule"]);
+        assert!(is_tree_clean(&workspace.path));
+        discard_workspace(&repo, &workspace.path, &workspace.branch).expect("discarded");
+        assert!(!folder.exists());
+
+        let gone = prepare_workspace(&WorkspaceRequest {
+            new_branch: "feat/T-2/gone".into(),
+            ..request(&root, "gone")
+        })
+        .expect("gone");
+        std::fs::remove_dir_all(&gone.path).expect("deleted");
+        discard_workspace(&repo, &gone.path, &gone.branch).expect("forgotten");
+        assert!(!ref_exists(&repo, "refs/heads/feat/T-2/gone"));
     }
 
     #[test]

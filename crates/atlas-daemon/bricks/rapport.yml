@@ -4,6 +4,18 @@ description: >
   Writes the rendering meant for the master, shown as Markdown in Atlas without reopening the
   session: conclusions of a review, result of an analysis or of a task. Goes after the step it
   reports on, at the end of the workflow. Useless when the work comes down to a merge request.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Rapport
+    en: Report
+  description:
+    fr: >
+      Rédige un compte rendu à lire dans Atlas sans rouvrir la session : conclusions d'une
+      revue, résultat d'une analyse ou d'une tâche.
+    en: >
+      Writes a rendering to read in Atlas without reopening the session: conclusions of a
+      review, result of an analysis or of a task.
 model: haiku
 session: rapport
 thresholdMinutes: 10

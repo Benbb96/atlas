@@ -16,12 +16,15 @@ pub mod contract;
 pub mod daemon;
 mod error;
 mod files;
+mod forge;
 pub mod hook;
+mod keep_awake;
 mod language;
 mod mcp;
 mod notifier;
 mod orchestrator;
 mod orchestrator_prompt;
+mod process_tree;
 mod projects;
 mod prompts;
 mod server;
@@ -30,6 +33,7 @@ mod setup;
 mod store;
 mod terminal;
 mod text;
+mod tools;
 mod workflow;
 
 mod embedded {

@@ -18,6 +18,11 @@ impl AgentService {
     /// Stops the agent where it stands: its session closes, it stays on the board until resumed.
     pub fn stop(&self, agent_id: &str, reason: &str) -> Result<AgentRecord> {
         let agent = self.store().require_agent(agent_id)?;
+        // Stopping a reopened agent ends what it was asked: its work stays delivered.
+        if agent.is_reopened() {
+            self.close_session(agent_id, "stopped by the orchestrator", Duration::ZERO)?;
+            return self.delivered_again(agent_id);
+        }
         self.require_not_delivered(&agent)?;
         self.close_session(agent_id, "stopped by the orchestrator", Duration::ZERO)?;
         if let Some(pending) = self.approvals().remove(agent_id) {
@@ -39,8 +44,12 @@ impl AgentService {
     /// Takes the agent off the board. Its session closes; its branch and folder stay.
     pub fn archive(&self, agent_id: &str) -> Result<()> {
         self.close_session(agent_id, "archived", Duration::ZERO)?;
+        // Approving would let the waiting step close on an agent off the board, and tell the
+        // master it waits for his review.
         if let Some(pending) = self.approvals().remove(agent_id) {
-            let _ = pending.settle.send(ApprovalDecision::Approved);
+            let _ = pending
+                .settle
+                .send(ApprovalDecision::Rejected(tr!("agent archivé", "agent archived")));
         }
         self.update(
             agent_id,
@@ -94,7 +103,8 @@ impl AgentService {
                     continue;
                 }
             };
-            if !is_over_threshold(&brick, &agent, now) {
+            // A step the daemon runs itself raises its own alert: the orchestrator could do nothing with it.
+            if brick.watch.is_some() || !is_over_threshold(&brick, &agent, now) {
                 continue;
             }
             self.update(

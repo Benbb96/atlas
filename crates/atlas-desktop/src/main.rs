@@ -47,7 +47,7 @@ fn connect(app: &AppHandle) -> Result<DaemonConnection, String> {
     let startup = app.state::<Startup>();
     let _starting = startup.0.lock().unwrap_or_else(PoisonError::into_inner);
     let home = atlas_link::atlas_home();
-    let port = atlas_link::configured_port(&home);
+    let port = atlas_link::configured_port(&home).map_err(|error| error.to_string())?;
     let startup = daemon::startup_for(atlas_link::running_version(port).as_deref(), SHIPPED_VERSION);
     if startup == daemon::StartupPlan::Replace {
         // Its agents lose their sessions: the new daemon shows them stopped, ready to be resumed.
@@ -112,7 +112,8 @@ fn show_factory(app: &AppHandle) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
-    if !atlas_link::is_running(atlas_link::configured_port(&atlas_link::atlas_home())) {
+    // A port that cannot be read is reported by connect.
+    if !atlas_link::configured_port(&atlas_link::atlas_home()).is_ok_and(atlas_link::is_running) {
         let app = app.clone();
         std::thread::spawn(move || {
             if let Err(error) = connect(&app) {
@@ -126,7 +127,16 @@ fn show_factory(app: &AppHandle) {
 /// quitting would tell the master that his agents stopped while they carry on.
 fn stop_daemon_and_quit(app: &AppHandle) {
     let home = atlas_link::atlas_home();
-    let port = atlas_link::configured_port(&home);
+    // Without its port the daemon cannot be found, let alone stopped: quitting would leave its
+    // agents at work unseen.
+    let port = match atlas_link::configured_port(&home) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("[atlas] {error}");
+            show_factory(app);
+            return;
+        }
+    };
     if let Err(error) = atlas_link::stop(port, &home) {
         eprintln!(
             "[atlas] {}",
@@ -219,6 +229,8 @@ fn main() {
     atlas_i18n::set_current(Language::system());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_factory(app)))
+        // The page's context menu pastes through it: WebKit's own clipboard read asks for a second click.
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Startup(Mutex::new(())))
         .invoke_handler(tauri::generate_handler![connect_to_daemon, set_language])
         .setup(|app| {

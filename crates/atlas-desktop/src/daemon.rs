@@ -61,9 +61,12 @@ pub fn spawn_detached(binary: &Path, home: &Path) -> io::Result<Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        // A console without a window rather than none: detached, the daemon would hand every
+        // console program it starts (git, cmd.exe, claude) a visible window of its own, while a
+        // hidden console is inherited by them.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     command
         .spawn()

@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ChatMessage } from '@/lib/contract';
-import { makeAgent } from '@/test/fixtures';
+import { makeAgent, makeMergeRequest } from '@/test/fixtures';
 import { ChatMessageItem } from './ChatMessageItem';
 
 afterEach(cleanup);
@@ -46,6 +46,21 @@ describe('ChatMessageItem', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps the copy button as it was when the clipboard API is missing', () => {
+    vi.stubGlobal('navigator', {});
+    render(
+      <ChatMessageItem
+        message={{ id: 'm6', role: 'assistant', kind: 'text', text: 'Agent lancé.', card: null, actions: [], agentId: null, createdAt: '2026-11-22T20:00:00.000Z' }}
+        now={Date.parse('2026-11-22T20:05:00.000Z')}
+        agents={[]}
+        onOpenAgent={() => {}}
+      />,
+    );
+    expect(() => fireEvent.click(screen.getByRole('button', { name: 'Copier' }))).not.toThrow();
+    expect(screen.getByRole('button', { name: 'Copier' })).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
   it('shows when the message was sent', () => {
     const sent = new Date(2026, 10, 22, 21, 42);
     render(
@@ -69,6 +84,7 @@ describe('ChatMessageItem', () => {
       text: 'Qualification validée, le plan est inutile.',
       card: {
         ticketRef: 'TOY-1',
+        mergeRequests: [],
         steps: [
           { name: 'Qualification', state: 'done' },
           { name: 'Plan', state: 'skipped' },
@@ -272,7 +288,7 @@ describe('ChatMessageItem', () => {
       cleanup();
       render(
         <ChatMessageItem
-          message={{ ...base, kind: 'launch', card: { ticketRef: 'TOY-1', steps: [] }, actions: [{ type: 'resume' }] }}
+          message={{ ...base, kind: 'launch', card: { ticketRef: 'TOY-1', steps: [], mergeRequests: [] }, actions: [{ type: 'resume' }] }}
           now={0}
           agents={[agent]}
           onOpenAgent={vi.fn()}
@@ -280,5 +296,29 @@ describe('ChatMessageItem', () => {
       );
       expect(screen.getByRole('button', { name: 'Rouvrir la session' })).toBeTruthy();
     });
+  });
+
+  it('follows the merge requests of its card live, and keeps the link once the agent is gone', () => {
+    const url = 'https://gitlab.com/team/proj/-/merge_requests/12';
+    const message: ChatMessage = {
+      id: 'mr1',
+      role: 'assistant',
+      kind: 'merge-request',
+      text: 'TOY-1 a ouvert sa MR.',
+      card: { ticketRef: 'TOY-1', steps: [], mergeRequests: [url] },
+      actions: [{ type: 'session' }],
+      agentId: 'a1',
+      createdAt: '2026-11-22T20:00:00.000Z',
+    };
+    const followed = makeAgent({ id: 'a1', ticketRef: 'TOY-1', mergeRequests: [makeMergeRequest({ url, pipeline: 'running', pendingThreads: 1, answeredThreads: 2 })] });
+    render(<ChatMessageItem message={message} now={0} agents={[followed]} onOpenAgent={() => {}} />);
+    const card = screen.getByRole('region', { name: 'Merge request TOY-1' });
+    expect(card.textContent).toContain('proj !12');
+    expect(card.textContent).toContain('Pipeline en cours');
+    expect(card.textContent).toContain('1 thread à traiter, 2 répondus');
+    expect(screen.getByRole('link', { name: 'Ouvrir proj !12 sur la forge' }).getAttribute('href')).toBe(url);
+    cleanup();
+    render(<ChatMessageItem message={message} now={0} agents={[]} onOpenAgent={() => {}} />);
+    expect(screen.getByRole('link', { name: url })).toBeTruthy();
   });
 });

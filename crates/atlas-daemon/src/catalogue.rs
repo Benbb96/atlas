@@ -36,6 +36,8 @@ fn brick_schema() -> String {
 }
 /// Hash of each default brick as Atlas last wrote it: tells a brick the master edited from one he did not.
 const DEFAULTS_FILE: &str = ".defaults.json";
+/// Recorded in place of the hash of a default file the master's own version left out: it stays out.
+const LEFT_OUT: &str = "left-out";
 /// Ids of the bricks taken out of service, in the bricks folder: a brick is disabled, never deleted,
 /// so a shipped one does not come back with the next update.
 const DISABLED_FILE: &str = ".disabled.json";
@@ -165,12 +167,8 @@ pub fn read_catalogue(home: &Path) -> Result<Catalogue, ConfigError> {
     Ok(bricks.into_iter().map(|brick| (brick.id.clone(), brick)).collect())
 }
 
-/// Brings the default files of `dir` up to date with `shipped`, by path relative to `dir`. A default
-/// file arrives when it is missing, and follows the shipped one as long as the master has not edited
-/// his copy; an edited file is never touched.
-fn sync_defaults(dir: &Path, shipped: &[(&str, &[u8])]) -> Result<(), ConfigError> {
-    let defaults_path = dir.join(DEFAULTS_FILE);
-    let mut written: BTreeMap<String, String> = match std::fs::read_to_string(&defaults_path) {
+fn read_defaults(defaults_path: &Path) -> BTreeMap<String, String> {
+    match std::fs::read_to_string(defaults_path) {
         Ok(source) => serde_json::from_str(&source).unwrap_or_else(|error| {
             // Without it every default brick reads as edited by the master and stops following updates.
             tracing::warn!(
@@ -184,11 +182,42 @@ fn sync_defaults(dir: &Path, shipped: &[(&str, &[u8])]) -> Result<(), ConfigErro
             BTreeMap::new()
         }),
         Err(_) => BTreeMap::new(),
-    };
+    }
+}
+
+/// Keeps out the default files under `folder` of `dir` that are gone: the master replaced that
+/// folder with his own version, and an update must not mix the two back together.
+pub(crate) fn leave_out_missing_defaults(dir: &Path, folder: &str) -> std::io::Result<()> {
+    let defaults_path = dir.join(DEFAULTS_FILE);
+    let mut written = read_defaults(&defaults_path);
+    let prefix = format!("{folder}/");
+    let mut is_changed = false;
+    for (file, recorded) in written.iter_mut() {
+        if file.starts_with(&prefix) && !dir.join(file.as_str()).exists() && recorded != LEFT_OUT {
+            LEFT_OUT.clone_into(recorded);
+            is_changed = true;
+        }
+    }
+    if !is_changed {
+        return Ok(());
+    }
+    let listing = serde_json::to_string_pretty(&written).map_err(std::io::Error::other)?;
+    write_whole(&defaults_path, format!("{listing}\n"))
+}
+
+/// Brings the default files of `dir` up to date with `shipped`, by path relative to `dir`. A default
+/// file arrives when it is missing, and follows the shipped one as long as the master has not edited
+/// his copy; an edited file is never touched.
+fn sync_defaults(dir: &Path, shipped: &[(&str, &[u8])]) -> Result<(), ConfigError> {
+    let defaults_path = dir.join(DEFAULTS_FILE);
+    let mut written = read_defaults(&defaults_path);
     for (file, content) in shipped {
         let target = dir.join(file);
         let shipped_hash = hash(content);
         let current = std::fs::read(&target).ok().map(|bytes| hash(&bytes));
+        if current.is_none() && written.get(*file).is_some_and(|recorded| recorded == LEFT_OUT) {
+            continue;
+        }
         let is_untouched = current.is_some() && current.as_ref() == written.get(*file);
         if current.is_none() || (is_untouched && current.as_ref() != Some(&shipped_hash)) {
             if let Some(parent) = target.parent() {
@@ -237,9 +266,10 @@ pub fn load_catalogue(home: &Path) -> Result<Catalogue, ConfigError> {
     read_catalogue(home)
 }
 
-/// Name, date and size of each brick file, and the skills and subagents present: tells whether what
-/// the catalogue depends on changed since it was last read.
-type Stamp = Vec<(String, Option<SystemTime>, u64)>;
+/// Name, date and content hash of each brick file, and the skills and subagents present: tells
+/// whether what the catalogue depends on changed since it was last read. The date alone would miss
+/// two edits of the same size within the resolution of the file system (a second on some).
+type Stamp = Vec<(String, Option<SystemTime>, String)>;
 
 fn stamp(home: &Path) -> Stamp {
     // A skill counts once its SKILL.md is there, which can come after its folder.
@@ -253,7 +283,7 @@ fn stamp(home: &Path) -> Stamp {
                 (
                     format!("{folder}/{}", entry.file_name().to_string_lossy()),
                     None,
-                    u64::from(is_there),
+                    is_there.to_string(),
                 )
             })
             .collect()
@@ -267,12 +297,11 @@ fn stamp(home: &Path) -> Stamp {
             is_brick_file(&name.to_string_lossy()) || name == DISABLED_FILE
         })
         .map(|entry| {
-            let metadata = entry.metadata().ok();
-            (
-                entry.file_name().to_string_lossy().into_owned(),
-                metadata.as_ref().and_then(|metadata| metadata.modified().ok()),
-                metadata.map_or(0, |metadata| metadata.len()),
-            )
+            let modified = entry.metadata().ok().and_then(|metadata| metadata.modified().ok());
+            let content = std::fs::read(entry.path())
+                .map(|bytes| hash(&bytes))
+                .unwrap_or_default();
+            (entry.file_name().to_string_lossy().into_owned(), modified, content)
         })
         .collect();
     files.extend(names(SKILLS_DIR, SKILL_FILE));
@@ -341,6 +370,7 @@ impl LiveCatalogue {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::language::Language;
 
     #[test]
     fn takes_no_hidden_file_for_a_brick() {
@@ -362,8 +392,10 @@ pub(crate) mod tests {
         assert_eq!(
             ids,
             [
+                "address-threads",
                 "correction",
                 "implementation",
+                "mr-watch",
                 "plan",
                 "qualification",
                 "rapport",
@@ -374,7 +406,16 @@ pub(crate) mod tests {
                 "tests"
             ]
         );
-        assert_eq!(catalogue["review"].fixed_by.as_deref(), Some("correction"));
+        assert_eq!(catalogue["review"].fixed_by, ["correction"]);
+        // The master reads every shipped brick in his language.
+        let unlabelled: Vec<&str> = catalogue
+            .values()
+            .filter(|brick| brick.labels.is_none())
+            .map(|brick| brick.id.as_str())
+            .collect();
+        assert!(unlabelled.is_empty(), "{unlabelled:?}");
+        assert_eq!(catalogue["mr-watch"].label_name(Language::Fr), "Retours de MR");
+        assert_eq!(catalogue["mr-watch"].label_name(Language::En), "MR feedback");
         // What the review bricks hand their sessions arrives with them.
         assert_eq!(catalogue["review"].skills, ["deep-review"]);
         assert!(
@@ -388,20 +429,12 @@ pub(crate) mod tests {
             &std::fs::read_to_string(home.path().join("bricks/brick.schema.json")).expect("schema"),
         )
         .expect("json");
-        // What an editor needs to catch a typo while a brick is written.
+        // What an editor needs to catch a typo while a brick is written. The model and the
+        // instructions are left out: a brick the daemon runs itself has neither.
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
             schema["required"],
-            serde_json::json!([
-                "id",
-                "name",
-                "description",
-                "model",
-                "session",
-                "thresholdMinutes",
-                "writes",
-                "instructions"
-            ])
+            serde_json::json!(["id", "name", "description", "session", "thresholdMinutes", "writes",])
         );
         assert_eq!(schema["properties"]["id"]["pattern"], "^[a-z][a-z0-9-]*$");
         assert_eq!(
@@ -457,6 +490,23 @@ pub(crate) mod tests {
             std::fs::read(dir.path().join("deep-review/references/method.md")).expect("file"),
             NEW
         );
+    }
+
+    #[test]
+    fn sees_an_edit_of_the_same_size_made_within_the_same_second() {
+        let home = tempfile::tempdir().expect("home");
+        let live = LiveCatalogue::load(home.path()).expect("catalogue");
+        let plan = home.path().join("bricks/plan.yml");
+        let modified = std::fs::metadata(&plan).expect("metadata").modified().expect("date");
+        edit(&plan, "model: opus", "model: haik");
+        std::fs::File::options()
+            .write(true)
+            .open(&plan)
+            .expect("open")
+            .set_modified(modified)
+            .expect("date kept");
+        assert_eq!(live.refresh(), Refresh::Reloaded);
+        assert_eq!(live.current()["plan"].model, "haik");
     }
 
     #[test]

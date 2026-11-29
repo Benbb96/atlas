@@ -27,6 +27,7 @@ use crate::error::{Error, Result, refuse};
 use crate::files::write_whole;
 use crate::language::{self, Language, tr};
 use crate::orchestrator_prompt::build_orchestrator_prompt;
+use crate::process_tree::{TreeKiller, in_own_group};
 use crate::service::{AgentService, Anomaly, ApprovalRequest, Event, Wakeup};
 use crate::store::{AgentRecord, MessageExtras, OrchestratorRun, OrchestratorRunKind, Store};
 use crate::workflow::{active_step_ms, require_brick};
@@ -114,8 +115,9 @@ async fn run_claude(
         environment.iter().map(|(key, value)| (key.as_str(), value.as_str())),
     );
     // The prompt goes through stdin and the system prompt through a file: no free text in the
-    // command line, so no quoting issue even when Windows runs `claude` through cmd.exe.
-    let mut child = Command::new(&resolved.file)
+    // command line for cmd.exe to reinterpret when Windows runs `claude` through its shim.
+    let mut claude = Command::new(&resolved.file);
+    let mut child = in_own_group(&mut claude)
         .args(&resolved.prefix)
         .args([
             "-p",
@@ -155,11 +157,15 @@ async fn run_claude(
                 "{command} could not be started: {error}"
             )
         })?;
+    // A run given up (timeout) ends with all it started: through a `.cmd` shim, the `node` below
+    // `cmd.exe` would otherwise carry on calling the tools of Atlas.
+    let mut killer = TreeKiller::new(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         // A process that exits before reading its prompt reports why in its own output.
         let _ = stdin.write_all(run.prompt.as_bytes()).await;
     }
     let output = child.wait_with_output().await.map_err(|error| error.to_string())?;
+    killer.disarm();
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_claude_output(&stdout, output.status.success()).ok_or_else(|| {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -218,7 +224,7 @@ pub fn create_claude_runner(
                     "prompt of the orchestrator: {error}"
                 )
             })?;
-            // Giving the run up drops its process, which is killed with it.
+            // Giving the run up drops its process, which is killed with all it started.
             match tokio::time::timeout(timeout, run_claude(&command, &model, &files, run)).await {
                 Ok(result) => result,
                 Err(_) => Err(tr!(
@@ -361,10 +367,11 @@ impl Orchestrator {
             .map_err(Error::Internal)
     }
 
-    /// Keeps what a run cost, and returns the context size it ended with (tokens of one turn).
-    fn record(&self, kind: OrchestratorRunKind, result: &ClaudeResult) -> Result<u64> {
+    /// Keeps what a run cost, and returns the context size it ended with (tokens of one turn);
+    /// none when the run did not tell.
+    fn record(&self, kind: OrchestratorRunKind, result: &ClaudeResult) -> Result<Option<u64>> {
         let Some(usage) = result.usage else {
-            return Ok(0);
+            return Ok(None);
         };
         let turns = result.turns.unwrap_or(1).max(1);
         self.0.store.add_orchestrator_run(&OrchestratorRun {
@@ -375,7 +382,7 @@ impl Orchestrator {
             duration_ms: result.duration_ms.unwrap_or(0),
         })?;
         let context = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-        Ok((context as f64 / f64::from(turns)).round() as u64)
+        Ok(Some((context as f64 / f64::from(turns)).round() as u64))
     }
 
     /// Messages of the current conversation; the older ones stay in the database.
@@ -425,10 +432,15 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// The last exchanges, for a session that replaces an older one.
-    fn recap(&self) -> Result<String> {
+    /// The last exchanges before the message of the master `current_id`, for a session that
+    /// replaces an older one. Messages stored after it, such as a notice or a message queued
+    /// behind it, are not its past.
+    fn recap(&self, current_id: Option<&str>) -> Result<String> {
         let conversation = self.conversation()?;
-        let earlier = &conversation[..conversation.len().saturating_sub(1)];
+        let end = current_id
+            .and_then(|id| conversation.iter().position(|message| message.id == id))
+            .unwrap_or(conversation.len());
+        let earlier = &conversation[..end];
         let lines: Vec<String> = earlier[earlier.len().saturating_sub(ROTATION_RECAP_MESSAGES)..]
             .iter()
             .map(|message| {
@@ -455,30 +467,53 @@ impl Orchestrator {
     /// A chat message from the master: one resumed conversation, so the orchestrator keeps context.
     pub fn chat(&self, text: String, mentions: Vec<String>) -> impl Future<Output = ()> + Send + 'static {
         let orchestrator = self.clone();
+        // Taken now, before the run waits its turn: the message of the master is the last one he
+        // posted when he sent it, not when it runs.
+        let current_id = self.conversation().ok().and_then(|conversation| {
+            conversation
+                .into_iter()
+                .rev()
+                .find(|message| message.role == MessageRole::User)
+                .map(|message| message.id)
+        });
         self.enqueue(async move {
             let store = &orchestrator.0.store;
             let resume_id = orchestrator.chat_session()?;
             let is_rotated = resume_id.is_none() && store.get_value(ORCHESTRATOR_SESSION_KEY)?.is_some();
             let recap = if is_rotated {
-                orchestrator.recap()?
+                orchestrator.recap(current_id.as_deref())?
             } else {
                 String::new()
             };
             let prompt = format!("{recap}{}", orchestrator.with_mentions(&text, &mentions)?);
-            let result = orchestrator.run(prompt, resume_id).await?;
+            let is_resumed = resume_id.is_some();
+            let result = match orchestrator.run(prompt, resume_id).await {
+                Ok(result) => result,
+                Err(error) => {
+                    // A session that cannot be resumed would fail every later message the same way:
+                    // the next one opens a fresh session, the thread kept.
+                    if is_resumed {
+                        orchestrator.rotate_chat_session()?;
+                    }
+                    return Err(error);
+                }
+            };
             if let Some(session_id) = &result.session_id {
                 store.set_value(ORCHESTRATOR_SESSION_KEY, session_id)?;
             }
-            store.set_value(
-                CONTEXT_TOKENS_KEY,
-                &orchestrator.record(OrchestratorRunKind::Chat, &result)?.to_string(),
-            )?;
+            // A resumed session that did not tell its size keeps the one known so far: zero would
+            // keep a session past its limit.
+            match orchestrator.record(OrchestratorRunKind::Chat, &result)? {
+                Some(context) => store.set_value(CONTEXT_TOKENS_KEY, &context.to_string())?,
+                None if !is_resumed => store.set_value(CONTEXT_TOKENS_KEY, "0")?,
+                None => {}
+            }
             let reply = match result.text.trim() {
-                "" if result.is_error => "Je n'ai pas pu traiter ce message.",
-                "" => "C'est fait.",
-                reply => reply,
+                "" if result.is_error => tr!("Je n'ai pas pu traiter ce message.", "I could not handle this message."),
+                "" => tr!("C'est fait.", "Done."),
+                reply => reply.to_owned(),
             };
-            let message = store.add_message(MessageRole::Assistant, reply, None, MessageExtras::default())?;
+            let message = store.add_message(MessageRole::Assistant, &reply, None, MessageExtras::default())?;
             orchestrator.0.service.emit(Event::Message(Box::new(message)));
             Ok(())
         })

@@ -73,6 +73,17 @@ pub struct ProjectRegistry {
     store: Store,
 }
 
+/// Whether two spellings name the same folder: git writes `C:/x/repo` on Windows where the master
+/// may type `C:\x\repo`, and a trailing separator changes nothing. Windows paths ignore case.
+fn is_same_folder(left: &str, right: &str) -> bool {
+    let spelling = |path: &str| {
+        let path = path.replace('\\', "/");
+        let path = path.trim_end_matches('/').to_owned();
+        if cfg!(windows) { path.to_lowercase() } else { path }
+    };
+    spelling(left) == spelling(right)
+}
+
 impl ProjectRegistry {
     pub fn new(store: Store) -> Self {
         Self { store }
@@ -83,7 +94,7 @@ impl ProjectRegistry {
     }
 
     pub fn find_by_path(&self, path: &str) -> Result<Option<RepoView>> {
-        Ok(self.list()?.into_iter().find(|repo| repo.path == path))
+        Ok(self.list()?.into_iter().find(|repo| is_same_folder(&repo.path, path)))
     }
 
     /// The project an agent or the master means by `reference`: its name, its path, or the name of
@@ -274,6 +285,13 @@ mod tests {
     use super::*;
     use crate::clock::tests::TestClock;
     use crate::testing::{git, refusal};
+
+    #[test]
+    fn finds_a_folder_whatever_its_separators() {
+        assert!(is_same_folder("C:/x/repo", "C:\\x\\repo\\"));
+        assert!(is_same_folder("/repos/shop/", "/repos/shop"));
+        assert!(!is_same_folder("/repos/shop", "/repos/shop-web"));
+    }
 
     fn registry() -> ProjectRegistry {
         let store = Store::in_memory(TestClock::new().clock()).expect("store");

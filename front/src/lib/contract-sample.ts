@@ -63,7 +63,11 @@ export const contractSample = {
         "bricks": [
           {
             "id": "review",
-            "name": "Review"
+            "name": "Review",
+            "description": "Relit le travail.",
+            "isDisabled": false,
+            "isWatch": false,
+            "maxPasses": 3
           }
         ],
         "agents": [
@@ -95,7 +99,19 @@ export const contractSample = {
                   "outputTokens": 340,
                   "cacheReadTokens": 5600,
                   "cacheWriteTokens": 78
-                }
+                },
+                "toolCalls": 42,
+                "findings": null,
+                "delivered": [
+                  {
+                    "name": "need",
+                    "text": "Renommer le compte\nboutique"
+                  },
+                  {
+                    "name": "size",
+                    "text": "petit"
+                  }
+                ]
               },
               {
                 "id": "s2",
@@ -107,7 +123,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               },
               {
                 "id": "s3",
@@ -119,7 +138,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               },
               {
                 "id": "s4",
@@ -131,7 +153,23 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": "2026-01-01T11:00:00.000Z",
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": [
+                  {
+                    "name": "findings",
+                    "text": "un finding"
+                  },
+                  {
+                    "name": "criteria",
+                    "text": "couverts"
+                  },
+                  {
+                    "name": "dropped",
+                    "text": "aucun"
+                  }
+                ]
               },
               {
                 "id": "s5",
@@ -143,7 +181,15 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": "2026-01-01T11:30:00.000Z",
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": [
+                  {
+                    "name": "fixed",
+                    "text": "corrigé"
+                  }
+                ]
               },
               {
                 "id": "s6",
@@ -155,7 +201,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               },
               {
                 "id": "s7",
@@ -167,19 +216,41 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               }
             ],
             "status": "working",
             "statusReason": null,
             "stepStartedAt": "2026-01-01T11:30:00.000Z",
             "waitingSince": null,
-            "mrUrl": "https://forge.test/mr/4",
+            "mergeRequests": [
+              {
+                "url": "https://forge.test/mr/4",
+                "forge": null,
+                "project": "forge.test",
+                "number": null,
+                "title": null,
+                "state": null,
+                "pipeline": null,
+                "pendingThreads": 0,
+                "answeredThreads": 0,
+                "checkedAt": null,
+                "readError": null
+              }
+            ],
             "liveSessionId": null,
             "report": {
               "stepName": "Qualification",
               "markdown": "# Rapport",
               "writtenAt": "2026-01-01T10:05:00.000Z"
+            },
+            "feature": {
+              "id": "feature-1",
+              "title": "Compte boutique",
+              "epicRef": "SHOP-10"
             },
             "createdAt": "2026-01-01T10:00:00.000Z",
             "updatedAt": "2026-01-01T11:30:00.000Z"
@@ -198,7 +269,8 @@ export const contractSample = {
                   "name": "Review",
                   "state": "current"
                 }
-              ]
+              ],
+              "mergeRequests": []
             },
             "actions": [
               {
@@ -240,7 +312,8 @@ export const contractSample = {
             "createdAt": "2026-01-01T10:01:00.000Z"
           }
         ],
-        "orchestratorBusy": true
+        "orchestratorBusy": true,
+        "isKeepingAwake": true
       }
     },
     {
@@ -273,7 +346,19 @@ export const contractSample = {
               "outputTokens": 340,
               "cacheReadTokens": 5600,
               "cacheWriteTokens": 78
-            }
+            },
+            "toolCalls": 42,
+            "findings": null,
+            "delivered": [
+              {
+                "name": "need",
+                "text": "Renommer le compte\nboutique"
+              },
+              {
+                "name": "size",
+                "text": "petit"
+              }
+            ]
           },
           {
             "id": "s2",
@@ -285,7 +370,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           },
           {
             "id": "s3",
@@ -297,7 +385,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           },
           {
             "id": "s4",
@@ -309,7 +400,23 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": "2026-01-01T11:00:00.000Z",
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": [
+              {
+                "name": "findings",
+                "text": "un finding"
+              },
+              {
+                "name": "criteria",
+                "text": "couverts"
+              },
+              {
+                "name": "dropped",
+                "text": "aucun"
+              }
+            ]
           },
           {
             "id": "s5",
@@ -321,7 +428,15 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": "2026-01-01T11:30:00.000Z",
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": [
+              {
+                "name": "fixed",
+                "text": "corrigé"
+              }
+            ]
           },
           {
             "id": "s6",
@@ -333,7 +448,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           },
           {
             "id": "s7",
@@ -345,19 +463,41 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           }
         ],
         "status": "working",
         "statusReason": null,
         "stepStartedAt": "2026-01-01T11:30:00.000Z",
         "waitingSince": null,
-        "mrUrl": "https://forge.test/mr/4",
+        "mergeRequests": [
+          {
+            "url": "https://forge.test/mr/4",
+            "forge": null,
+            "project": "forge.test",
+            "number": null,
+            "title": null,
+            "state": null,
+            "pipeline": null,
+            "pendingThreads": 0,
+            "answeredThreads": 0,
+            "checkedAt": null,
+            "readError": null
+          }
+        ],
         "liveSessionId": null,
         "report": {
           "stepName": "Qualification",
           "markdown": "# Rapport",
           "writtenAt": "2026-01-01T10:05:00.000Z"
+        },
+        "feature": {
+          "id": "feature-1",
+          "title": "Compte boutique",
+          "epicRef": "SHOP-10"
         },
         "createdAt": "2026-01-01T10:00:00.000Z",
         "updatedAt": "2026-01-01T11:30:00.000Z"
@@ -381,7 +521,8 @@ export const contractSample = {
               "name": "Review",
               "state": "current"
             }
-          ]
+          ],
+          "mergeRequests": []
         },
         "actions": [
           {
@@ -416,6 +557,10 @@ export const contractSample = {
     {
       "type": "orchestrator",
       "busy": false
+    },
+    {
+      "type": "keepingAwake",
+      "isKeepingAwake": true
     },
     {
       "type": "reset"

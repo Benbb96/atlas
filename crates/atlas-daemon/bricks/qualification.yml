@@ -4,6 +4,16 @@ description: >
   Reads the ticket and the code, sets the acceptance criteria and estimates the size of the
   work. To put at the head of any work that starts from a ticket or from a request to
   clarify. Useless when the work is already defined (review of an existing MR).
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Qualification
+    en: Qualification
+  description:
+    fr: >
+      Lit le ticket et le code, fixe les critères d'acceptation et estime la taille du travail.
+    en: >
+      Reads the ticket and the code, sets the acceptance criteria and sizes the work.
 model: sonnet
 session: cadrage
 thresholdMinutes: 15

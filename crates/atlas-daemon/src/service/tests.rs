@@ -6,13 +6,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::sessions::{PASTE_SUBMIT_DELAY, quote_argument};
 use super::steps::field_text;
 use super::*;
 use crate::contract::{CatalogueChange, CatalogueDecision, CreateAgentInput, RepoInput, StepState, StepUsage};
-use crate::prompts::{NO_BRANCH_NOTICE, RESUME_PROMPT};
+use crate::forge::ForgeReading;
+use crate::prompts::{NO_BRANCH_NOTICE, PENDING_MESSAGE_PROMPT, RESUME_PROMPT};
 use crate::testing::{DAEMON_URL, Env, git, ids, init_repository, refusal, settle};
 
 const DEFAULT_BRANCH: &str = "feat/PROJ-224/relancesParEMail";
@@ -82,7 +83,10 @@ mod launching_an_agent {
         assert!(session.prompt().contains("PROJ-224") && !session.prompt().contains('"'));
         assert_eq!(
             (session.env("ATLAS_AGENT_ID"), session.env("ATLAS_TOKEN")),
-            (Some(agent.id.as_str()), Some("secret"))
+            (
+                Some(agent.id.as_str()),
+                Some(crate::server::agent_token("secret", &agent.id).as_str())
+            )
         );
         assert_eq!(session.env("ATLAS_SESSION_ID"), agent.live_session_id.as_deref());
         assert_eq!(
@@ -209,6 +213,31 @@ mod launching_an_agent {
     }
 
     #[tokio::test]
+    async fn creates_a_branch_found_nowhere_only_when_the_launch_names_its_base() {
+        let env = Env::new();
+        git(&env.repo, &["branch", "develop"]);
+        let shared = || CreateAgentInput {
+            branch: Some("feat/pack-traveler".to_owned()),
+            ..env.launch_input()
+        };
+        assert_eq!(
+            refusal(env.service.launch(shared()).await),
+            "préparation du dossier de travail impossible : la branche feat/pack-traveler n'existe ni dans le dépôt ni sur origin"
+        );
+
+        let agent = env
+            .launch(CreateAgentInput {
+                base_branch: Some("develop".to_owned()),
+                ..shared()
+            })
+            .await;
+        assert_eq!(
+            (agent.branch.as_str(), agent.base_branch.as_str(), agent.owns_worktree),
+            ("feat/pack-traveler", "develop", true)
+        );
+    }
+
+    #[tokio::test]
     async fn never_puts_two_active_agents_in_the_same_folder() {
         let env = Env::new();
         let in_place = || CreateAgentInput {
@@ -294,9 +323,16 @@ mod launching_an_agent {
         let mcp = read_json(Path::new(session.arg("--mcp-config").expect("mcp config")));
         assert_eq!(
             mcp["mcpServers"]["atlas"]["url"],
-            format!("{DAEMON_URL}/mcp/agent/{}", agent.id)
+            format!(
+                "{DAEMON_URL}/mcp/agent/{}?session={}",
+                agent.id,
+                agent.live_session_id.as_deref().expect("session")
+            )
         );
-        assert_eq!(mcp["mcpServers"]["atlas"]["headers"]["Authorization"], "Bearer secret");
+        assert_eq!(
+            mcp["mcpServers"]["atlas"]["headers"]["Authorization"],
+            format!("Bearer {}", crate::server::agent_token("secret", &agent.id))
+        );
         let settings = read_json(Path::new(session.arg("--settings").expect("settings")));
         let hooks = settings["hooks"].as_object().expect("hooks");
         assert_eq!(
@@ -522,7 +558,7 @@ mod moving_through_the_workflow {
         let session_id = agent.live_session_id.clone().expect("session");
         let project = env.claude_dir.join("projects/-repo");
         std::fs::create_dir_all(&project).expect("transcripts");
-        let line = r#"{"type":"assistant","timestamp":"2026-01-01T10:04:00.000Z","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}}"#;
+        let line = r#"{"type":"assistant","timestamp":"2026-01-01T10:04:00.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read"}],"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}}"#;
         std::fs::write(project.join(format!("{session_id}.jsonl")), line).expect("transcript");
         env.clock.advance_minutes(8);
         env.close_step(&agent.id).await;
@@ -540,6 +576,7 @@ mod moving_through_the_workflow {
                 cache_write_tokens: 40
             })
         );
+        assert_eq!(qualification.tool_calls, Some(1));
         assert_eq!(qualification.head_sha, Some(git(&env.repo, &["rev-parse", "HEAD"])));
         let output = qualification.output.expect("output");
         assert_eq!(output["need"], "need de qualification");
@@ -642,6 +679,39 @@ mod moving_through_the_workflow {
     }
 
     #[tokio::test]
+    async fn keeps_every_merge_request_a_ship_opens_across_its_repositories() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        env.walk_to(&agent.id, "ship").await;
+        let input = env.fields_for(
+            "ship",
+            &[
+                ("mrUrl", "https://gitlab.com/team/shop/-/merge_requests/7"),
+                (
+                    "otherMrs",
+                    "- api: https://github.com/cairn/api/pull/3\n- again https://gitlab.com/team/shop/-/merge_requests/7",
+                ),
+            ],
+        );
+        env.service.complete_step(&agent.id, input).await.expect("ship");
+        let urls: Vec<String> = env
+            .agent(&agent.id)
+            .merge_requests
+            .into_iter()
+            .map(|merge_request| merge_request.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://gitlab.com/team/shop/-/merge_requests/7",
+                "https://github.com/cairn/api/pull/3"
+            ]
+        );
+        // Merge requests Atlas reads: the daemon watches their feedback before the work is delivered.
+        assert_eq!(env.path(&agent.id)[6..], ["ship:done", "mr-watch:current"]);
+    }
+
+    #[tokio::test]
     async fn delivers_the_work_when_the_last_step_closes_with_the_merge_request() {
         let env = Env::new();
         let agent = env.launch_default().await;
@@ -654,7 +724,12 @@ mod moving_through_the_workflow {
         assert!(ship_session.is_killed());
         let delivered = env.agent(&agent.id);
         assert_eq!((delivered.status, delivered.live_session_id), (AgentStatus::Done, None));
-        assert_eq!(delivered.mr_url.as_deref(), Some("https://gitlab.example/mr/1"));
+        let urls: Vec<&str> = delivered
+            .merge_requests
+            .iter()
+            .map(|merge_request| merge_request.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://gitlab.example/mr/1"]);
         let message = env.last_message();
         assert_eq!(message.text, "La MR de PROJ-224 est ouverte et attend votre relecture.");
         let open_mr = MessageAction::Link {
@@ -891,6 +966,16 @@ mod validation_by_the_orchestrator {
     }
 
     #[tokio::test]
+    async fn sends_back_a_step_waiting_for_approval_when_the_agent_is_archived() {
+        let env = Env::new();
+        let (agent, _wakeups, closing) = handed_over(&env).await;
+        env.service.archive(&agent.id).expect("archive");
+        let refused = closing.await.expect("join").expect_err("sent back").to_string();
+        assert!(refused.contains("agent archivé"), "{refused}");
+        assert_ne!(env.agent(&agent.id).step_id, "plan");
+    }
+
+    #[tokio::test]
     async fn approves_the_step_as_it_stands_when_the_orchestrator_never_answers() {
         let env = Env::new();
         let (agent, _wakeups, closing) = handed_over(&env).await;
@@ -996,7 +1081,56 @@ mod review_passes {
         env.close_review_step(&agent.id, 0).await;
         assert_eq!(
             env.path(&agent.id)[2..],
-            ["review:done", "correction:skipped", "review:skipped", "ship:current"]
+            ["review:done", "correction:skipped", "review#2:skipped", "ship:current"]
+        );
+    }
+
+    #[tokio::test]
+    async fn numbers_a_pass_planned_during_a_running_one_after_it() {
+        let env = Env::new();
+        let agent = at_review(&env).await;
+        env.service
+            .set_workflow(
+                &agent.id,
+                &ids(&["correction", "review", "ship"]),
+                "revoir après correction",
+            )
+            .expect("workflow");
+        assert_eq!(
+            env.path(&agent.id)[4..],
+            [
+                "review:current",
+                "correction:upcoming",
+                "review#2:upcoming",
+                "ship:upcoming"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_the_planned_recheck_once_as_the_next_pass_when_the_first_pass_finds_issues() {
+        let env = Env::new();
+        let agent = env
+            .launch_with(&[
+                "qualification",
+                "implementation",
+                "review",
+                "correction",
+                "review",
+                "ship",
+            ])
+            .await;
+        env.walk_to(&agent.id, "review").await;
+        env.close_review_step(&agent.id, 2).await;
+        assert_eq!(
+            env.path(&agent.id)[2..],
+            [
+                "review:done",
+                "correction:current",
+                "review#2:upcoming",
+                "review#2:skipped",
+                "ship:upcoming"
+            ]
         );
     }
 
@@ -1301,6 +1435,29 @@ mod changing_a_workflow_in_flight {
         );
         assert_eq!(env.terminals.last().arg("--model"), Some("sonnet"));
     }
+
+    #[tokio::test]
+    async fn opens_the_session_of_a_new_step_given_to_a_delivered_agent_reopened_to_talk() {
+        let env = Env::new();
+        let agent = env.launch_with(&["tache"]).await;
+        env.close_step(&agent.id).await;
+        env.service
+            .resume(&agent.id, Some("Une question.".to_owned()))
+            .expect("resume");
+        let talking = env.terminals.count();
+        env.service
+            .set_workflow(&agent.id, &ids(&["rapport"]), "Écrire le rapport.")
+            .expect("set");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        settle().await;
+        assert_eq!(env.terminals.count(), talking + 1);
+        let session = env.terminals.last();
+        assert_eq!(session.arg("--model"), Some("haiku"));
+        assert_eq!(
+            env.agent(&agent.id).live_session_id.as_deref(),
+            session.arg("--session-id")
+        );
+    }
 }
 
 mod waiting_for_the_master {
@@ -1340,6 +1497,16 @@ mod waiting_for_the_master {
             (AgentStatus::Working, None, None)
         );
         assert_eq!(resumed.step_wait_ms, 5 * 60_000);
+    }
+
+    #[tokio::test]
+    async fn counts_the_wait_of_a_step_closed_while_the_agent_is_blocked() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        env.service.block(&agent.id, "accès manquant").expect("block");
+        env.clock.advance_minutes(4);
+        env.close_step(&agent.id).await;
+        assert_eq!(env.agent(&agent.id).steps[0].wait_ms, 4 * 60_000);
     }
 
     #[tokio::test]
@@ -1402,6 +1569,24 @@ mod waiting_for_the_master {
     }
 }
 
+mod keeping_awake {
+    use super::*;
+
+    #[tokio::test]
+    async fn tells_the_clients_only_when_the_machine_starts_or_stops_being_kept_awake() {
+        let env = Env::new();
+        let mut events = env.service.subscribe();
+        assert!(!env.service.is_keeping_awake());
+        env.service.set_keeping_awake(true);
+        env.service.set_keeping_awake(true);
+        assert!(env.service.is_keeping_awake());
+        env.service.set_keeping_awake(false);
+        assert!(matches!(events.try_recv(), Ok(Event::KeepingAwake(true))));
+        assert!(matches!(events.try_recv(), Ok(Event::KeepingAwake(false))));
+        assert!(events.try_recv().is_err());
+    }
+}
+
 mod the_stop_hook {
     use super::*;
 
@@ -1412,16 +1597,33 @@ mod the_stop_hook {
         for _ in 0..3 {
             assert!(
                 env.service
-                    .on_stop(&agent.id)
+                    .on_stop(&agent.id, &json!({}))
                     .expect("stop")
                     .expect("refused")
-                    .starts_with("Ton étape Atlas n'est pas close")
+                    .starts_with("Your Atlas step is not closed")
             );
         }
-        assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
         // Any sign of progress gives the agent its chances back.
         env.service.next_step(&agent.id).expect("brief");
-        assert!(env.service.on_stop(&agent.id).expect("stop").is_some());
+        assert!(env.service.on_stop(&agent.id, &json!({})).expect("stop").is_some());
+    }
+
+    #[tokio::test]
+    async fn lets_an_agent_stop_to_wait_for_its_background_tasks() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        let waiting = json!({ "background_tasks": [
+            { "id": "t1", "type": "subagent", "status": "running", "agent_type": "minos" },
+            { "id": "t2", "type": "shell", "status": "completed", "command": "cargo test" },
+        ] });
+        for _ in 0..5 {
+            assert_eq!(env.service.on_stop(&agent.id, &waiting).expect("stop"), None);
+        }
+        assert_eq!(env.agent(&agent.id).stop_blocks, 0);
+        // Once they are all finished, the turn that ends leaves the step open again.
+        let finished = json!({ "background_tasks": [{ "id": "t1", "type": "subagent", "status": "completed" }] });
+        assert!(env.service.on_stop(&agent.id, &finished).expect("stop").is_some());
     }
 
     #[tokio::test]
@@ -1429,7 +1631,7 @@ mod the_stop_hook {
         let env = Env::new();
         let agent = env.launch_default().await;
         env.service.ask_user(&agent.id, "Question").expect("ask");
-        assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
     }
 }
 
@@ -1461,6 +1663,56 @@ mod sessions {
     }
 
     #[tokio::test]
+    async fn shows_stopped_an_agent_at_work_whose_session_the_master_closes() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        env.service.close(&agent.id).expect("close");
+        let closed = env.agent(&agent.id);
+        assert_eq!(closed.status, AgentStatus::Blocked);
+        assert!(
+            closed
+                .status_reason
+                .expect("reason")
+                .starts_with("session fermée par le maître")
+        );
+        env.service.resume(&agent.id, None).expect("resume");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+    }
+
+    #[tokio::test]
+    async fn shows_a_delivered_agent_at_work_while_it_is_asked_something_then_delivered_again() {
+        let env = Env::new();
+        let agent = env.launch_with(&["tache"]).await;
+        env.close_step(&agent.id).await;
+        env.service.send_to_agent(&agent.id, "Une question.").expect("send");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        assert_eq!(
+            refusal(env.service.block(&agent.id, "rien")),
+            "le travail est déjà livré"
+        );
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+
+        // Its session still open: the orchestrator writes in it, then the master types in it.
+        env.service.send_to_agent(&agent.id, "Encore une.").expect("send");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.on_stop(&agent.id, &json!({})).expect("stop");
+        env.service
+            .on_user_prompt(&agent.id, Some("Et celle-ci ?"))
+            .expect("prompt");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.close(&agent.id).expect("close");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+
+        env.service.resume(&agent.id, None).expect("resume");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+        env.service.stop(&agent.id, "assez").expect("stop");
+        let stopped = env.agent(&agent.id);
+        assert_eq!((stopped.status, stopped.status_reason), (AgentStatus::Done, None));
+        assert!(!env.service.has_live_session(&agent.id));
+    }
+
+    #[tokio::test]
     async fn reopens_the_last_session_of_a_delivered_agent() {
         let env = Env::new();
         let agent = env.launch_with(&["tache"]).await;
@@ -1470,7 +1722,18 @@ mod sessions {
             .expect("resume");
         let reopened = env.terminals.last();
         assert_eq!(reopened.arg("--resume"), agent.live_session_id.as_deref());
-        assert_eq!(reopened.prompt(), "Une question du maître.");
+        assert_eq!(reopened.prompt(), PENDING_MESSAGE_PROMPT);
+        let brief = env.service.on_session_start(&agent.id).expect("brief");
+        assert!(
+            brief.ends_with("sent while your session was closed:\nUne question du maître."),
+            "{brief}"
+        );
+        assert!(
+            !env.service
+                .on_session_start(&agent.id)
+                .expect("again")
+                .contains("Une question")
+        );
         assert_eq!(
             refusal(env.service.restart(&agent.id)),
             "PROJ-224 est livré : rouvre sa session avec resume_agent"
@@ -1549,7 +1812,7 @@ mod sessions {
     }
 
     #[tokio::test]
-    async fn types_a_message_into_the_session_which_is_not_taken_for_the_master_answering() {
+    async fn types_a_message_into_the_session_which_answers_an_agent_waiting_for_one() {
         let env = Env::new();
         let agent = env.launch_default().await;
         env.service.ask_user(&agent.id, "Question").expect("ask");
@@ -1563,12 +1826,24 @@ mod sessions {
         env.service
             .on_user_prompt(&agent.id, Some("Le délai est de\n7 jours."))
             .expect("prompt");
-        assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
+        let answered = env.agent(&agent.id);
+        assert_eq!((answered.status, answered.waiting_since), (AgentStatus::Working, None));
 
-        // Without an open session, the session reopens with the message as its prompt.
+        // Without an open session, the session reopens and gets the message as it starts, whole:
+        // a command line would cut it at its line break. The agent waiting for it is answered too.
+        env.service.ask_user(&agent.id, "Autre question").expect("ask");
         env.service.close(&agent.id).expect("close");
-        env.service.send_to_agent(&agent.id, "Reprends.").expect("send");
-        assert_eq!((env.terminals.count(), env.terminals.last().prompt()), (2, "Reprends."));
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
+        env.service
+            .send_to_agent(&agent.id, "Reprends\nle \"plan\".")
+            .expect("send");
+        assert_eq!(
+            (env.terminals.count(), env.terminals.last().prompt()),
+            (2, PENDING_MESSAGE_PROMPT)
+        );
+        let brief = env.service.on_session_start(&agent.id).expect("brief");
+        assert!(brief.ends_with("closed:\nReprends\nle \"plan\"."), "{brief}");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
     }
 
     #[tokio::test]
@@ -1977,6 +2252,28 @@ mod installing_the_dependencies_of_a_new_worktree {
     }
 
     #[tokio::test]
+    async fn forgets_an_install_in_a_folder_the_agent_left() {
+        let env = Env::new();
+        with_setup(&env, "sleep 5").await;
+        let agent = env.launch(building(&env)).await;
+        assert_eq!(env.service.setup_notices(&env.agent(&agent.id)).len(), 1);
+        env.store
+            .update_agent(
+                &agent.id,
+                AgentPatch {
+                    worktree_path: Some("/elsewhere".to_owned()),
+                    ..AgentPatch::default()
+                },
+            )
+            .expect("moved");
+        let moved = env.agent(&agent.id);
+        assert!(env.service.setup_notices(&moved).is_empty());
+        let started = std::time::Instant::now();
+        env.service.next_step_when_ready(&agent.id).await.expect("brief");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
     async fn tells_the_building_step_and_the_master_when_the_install_failed() {
         let env = Env::new();
         with_setup(&env, "exit 3").await;
@@ -2174,4 +2471,426 @@ fn reads_a_field_as_text_whatever_the_agent_handed() {
     assert_eq!(field_text(fields.get("c")), "- u\n- v");
     assert_eq!(field_text(fields.get("d")), "none");
     assert_eq!(field_text(None), "");
+}
+
+mod grouping_agents_into_features {
+    use super::*;
+
+    #[tokio::test]
+    async fn launches_an_agent_into_a_feature_and_shows_it_on_the_board() {
+        let env = Env::new();
+        let feature = env
+            .service
+            .create_feature("  Relances clients ", Some(" PROJ-200 "))
+            .expect("feature");
+        assert_eq!(
+            (feature.title.as_str(), feature.epic_ref.as_deref()),
+            ("Relances clients", Some("PROJ-200"))
+        );
+        let agent = env
+            .launch(CreateAgentInput {
+                feature_id: Some(feature.id.clone()),
+                ..env.launch_input()
+            })
+            .await;
+        assert_eq!(agent.feature, Some(feature.clone()));
+        assert_eq!(env.service.views().expect("views")[0].feature, Some(feature));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_launch_into_an_unknown_feature_before_making_its_folder() {
+        let env = Env::new();
+        let refused = refusal(
+            env.service
+                .launch(CreateAgentInput {
+                    feature_id: Some("feature-x".to_owned()),
+                    ..env.launch_input()
+                })
+                .await,
+        );
+        assert!(refused.contains("feature-x"), "{refused}");
+        assert!(env.store.list_agents(true).expect("agents").is_empty());
+        assert_eq!(env.terminals.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn moves_an_agent_between_features_and_out_of_them() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        let mut events = env.service.subscribe();
+        let feature = env.service.create_feature("Relances", None).expect("feature");
+        let moved = env.service.set_feature(&agent.id, Some(&feature.id)).expect("join");
+        assert_eq!(
+            moved.feature.as_ref().map(|feature| feature.id.as_str()),
+            Some(feature.id.as_str())
+        );
+        assert!(matches!(events.try_recv(), Ok(Event::Agent(sent)) if sent.feature == moved.feature));
+        assert_eq!(env.service.set_feature(&agent.id, None).expect("leave").feature, None);
+        assert!(refusal(env.service.set_feature(&agent.id, Some("feature-x"))).contains("feature-x"));
+        assert!(refusal(env.service.create_feature(" ", None)).contains("title"));
+        env.service.archive(&agent.id).expect("archive");
+        assert!(refusal(env.service.set_feature(&agent.id, Some(&feature.id))).contains(&agent.ticket_ref));
+    }
+}
+
+mod following_merge_requests {
+    use super::*;
+    use crate::contract::{MergeRequestState, PipelineState};
+    use crate::forge::FailedJob;
+    use crate::testing::{reading, thread};
+
+    const MR: &str = "https://gitlab.com/team/shop/-/merge_requests/7";
+
+    async fn launch_on_merge_request(env: &Env) -> AgentRecord {
+        env.launch(CreateAgentInput {
+            mr_url: Some(MR.to_owned()),
+            steps: Some(ids(&["tache"])),
+            ..env.launch_input()
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn reads_a_merge_request_and_tells_the_board_what_changed() {
+        let env = Env::new();
+        let agent = launch_on_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                threads: vec![thread("d1", "n1")],
+                ..reading()
+            }),
+        );
+        let mut events = env.service.subscribe();
+        env.service.poll_merge_requests().await.expect("poll");
+        let merge_request = &env.agent(&agent.id).merge_requests[0];
+        assert_eq!(
+            (merge_request.title.as_deref(), merge_request.pipeline),
+            (Some("feat: relances"), Some(PipelineState::Running))
+        );
+        assert_eq!(merge_request.pending_threads().count(), 1);
+        assert!(matches!(events.try_recv(), Ok(Event::Agent(_))));
+
+        // Read again before its time: nothing new is asked of the forge.
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 1);
+        // A running pipeline is read again within the minute; the same answer is no news.
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 2);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn keeps_what_it_knew_when_the_forge_cannot_be_read() {
+        let env = Env::new();
+        let agent = launch_on_merge_request(&env).await;
+        env.forge.set(MR, Ok(reading()));
+        env.service.poll_merge_requests().await.expect("poll");
+        env.forge.set(MR, Err("glab failed: 401 Unauthorized".to_owned()));
+        env.clock.advance_minutes(6);
+        env.service.poll_merge_requests().await.expect("poll");
+        let merge_request = &env.agent(&agent.id).merge_requests[0];
+        assert_eq!(merge_request.pipeline, Some(PipelineState::Success));
+        assert_eq!(
+            merge_request.read_error.as_deref(),
+            Some("glab failed: 401 Unauthorized")
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_reading_a_merge_request_once_merged() {
+        let env = Env::new();
+        launch_on_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                state: MergeRequestState::Merged,
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        env.clock.advance_minutes(60);
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn leaves_alone_a_link_of_a_forge_it_does_not_read() {
+        let env = Env::new();
+        env.launch(CreateAgentInput {
+            mr_url: Some("https://forge.test/mr/4".to_owned()),
+            steps: Some(ids(&["tache"])),
+            ..env.launch_input()
+        })
+        .await;
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 0);
+    }
+
+    /// Walks an agent of the default workflow to its ship, which opens the merge request `MR`.
+    async fn ship_the_merge_request(env: &Env) -> AgentRecord {
+        let agent = env.launch_default().await;
+        env.walk_to(&agent.id, "ship").await;
+        let input = env.fields_for("ship", &[("mrUrl", MR)]);
+        let reply = env.service.complete_step(&agent.id, input).await.expect("ship");
+        if !env.catalogue()["mr-watch"].is_disabled {
+            assert!(reply.contains("Atlas now watches the merge requests itself"), "{reply}");
+        }
+        settle().await;
+        env.agent(&agent.id)
+    }
+
+    /// Polls, moves the clock past the quiet while, and polls again.
+    async fn poll_past_the_quiet(env: &Env) {
+        env.service.poll_merge_requests().await.expect("poll");
+        env.clock.advance_minutes(6);
+        env.service.poll_merge_requests().await.expect("poll");
+        settle().await;
+    }
+
+    fn fix_fields(env: &Env) -> CompleteStepInput {
+        env.fields_for("address-threads", &[])
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_pipeline_then_a_quiet_while_and_hands_over_the_open_threads() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        let sessions = env.terminals.count();
+        assert_eq!(agent.step_id, "mr-watch");
+        assert_eq!(agent.status, AgentStatus::Working);
+
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        let watching = env.agent(&agent.id);
+        assert_eq!(watching.status_reason.as_deref(), Some("pipeline en cours"));
+        // The daemon watches by itself: no Claude Code session is spent waiting.
+        assert_eq!(env.terminals.count(), sessions);
+
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "n1")],
+                ..reading()
+            }),
+        );
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        let quiet = env.agent(&agent.id);
+        assert_eq!(quiet.step_id, "mr-watch");
+        assert!(
+            quiet
+                .status_reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with("pipeline verte, attend les retours jusqu'à "))
+        );
+
+        poll_past_the_quiet(&env).await;
+        assert_eq!(
+            env.path(&agent.id)[7..],
+            [
+                "mr-watch:done",
+                "address-threads:current",
+                "ship:upcoming",
+                "mr-watch#2:upcoming"
+            ]
+        );
+        let watch = &env.agent(&agent.id).steps[7];
+        assert_eq!(watch.findings, Some(1));
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        assert!(brief.contains("thread `d1`, src/lib.rs:12, by reviewer"), "{brief}");
+        assert!(brief.contains("  > Remarque d1"), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn closes_a_fix_only_once_each_thread_has_its_answer_then_converges() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "n1")],
+                ..reading()
+            }),
+        );
+        poll_past_the_quiet(&env).await;
+
+        assert_eq!(
+            refusal(env.service.complete_step(&agent.id, fix_fields(&env)).await),
+            "threads sans réponse : d1. Réponds à chacun avec reply_to_thread : ce qui est corrigé et dans quel commit, ou pourquoi tu le laisses."
+        );
+        assert_eq!(
+            refusal(env.service.reply_to_thread(&agent.id, "ghost", "?").await),
+            "thread inconnu : ghost. Les ids des threads ouverts sont dans la section feedback du dossier."
+        );
+        env.service
+            .reply_to_thread(&agent.id, "d1", "Renommé dans abc123.")
+            .await
+            .expect("reply");
+        assert_eq!(
+            env.forge.replies(),
+            [(
+                "d1".to_owned(),
+                "Renommé dans abc123.".to_owned(),
+                "answer-1".to_owned()
+            )]
+        );
+        env.service
+            .complete_step(&agent.id, fix_fields(&env))
+            .await
+            .expect("fix");
+        settle().await;
+        assert_eq!(env.agent(&agent.id).step_id, "ship");
+        env.service
+            .complete_step(&agent.id, env.fields_for("ship", &[("mrUrl", MR)]))
+            .await
+            .expect("ship again");
+        settle().await;
+        // The pass the loop planned is the one that follows the ship: no second one is added.
+        assert_eq!(env.path(&agent.id)[10..], ["mr-watch#2:current"]);
+
+        // The thread is still open, its last comment is the agent's answer: it waits for nobody.
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "answer-1")],
+                ..reading()
+            }),
+        );
+        env.clock.advance_ms(31_000);
+        poll_past_the_quiet(&env).await;
+        let delivered = env.agent(&agent.id);
+        assert_eq!(delivered.status, AgentStatus::Done);
+        assert_eq!(delivered.merge_requests[0].pending_threads().count(), 0);
+        assert_eq!(
+            env.last_message().text,
+            "La MR de PROJ-224 est ouverte et attend votre relecture."
+        );
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_failed_pipeline_at_once_and_counts_a_thread_answered_again() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Failed,
+                failed_jobs: vec![FailedJob {
+                    name: "lint".to_owned(),
+                    url: Some("https://gitlab.com/j/1".to_owned()),
+                }],
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        settle().await;
+        let fixing = env.agent(&agent.id);
+        assert_eq!(
+            (fixing.step_id.as_str(), fixing.steps[7].findings),
+            ("address-threads", Some(1))
+        );
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        assert!(brief.contains("- lint: https://gitlab.com/j/1"), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn gives_up_to_the_master_after_its_last_pass() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        let max_passes = env.catalogue()["mr-watch"].max_passes.expect("max passes");
+        for pass in 1..=max_passes {
+            env.forge.set(
+                MR,
+                Ok(ForgeReading {
+                    threads: vec![thread(&format!("d{pass}"), "n1")],
+                    ..reading()
+                }),
+            );
+            env.clock.advance_ms(31_000);
+            poll_past_the_quiet(&env).await;
+            if pass == max_passes {
+                break;
+            }
+            env.service
+                .reply_to_thread(&agent.id, &format!("d{pass}"), "ok")
+                .await
+                .expect("reply");
+            env.service
+                .complete_step(&agent.id, fix_fields(&env))
+                .await
+                .expect("fix");
+            settle().await;
+            env.service
+                .complete_step(&agent.id, env.fields_for("ship", &[("mrUrl", MR)]))
+                .await
+                .expect("ship");
+            settle().await;
+        }
+        // Nothing left in its workflow: the work is delivered, and the master told what remains.
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+        assert_eq!(
+            env.last_message().text,
+            "La MR de PROJ-224 est ouverte, mais 5 passes sur les retours des MRs sans converger : il en reste 1."
+        );
+    }
+
+    #[tokio::test]
+    async fn delivers_without_watching_once_the_master_disabled_the_brick() {
+        let env = Env::new();
+        let disable = CatalogueChange::Disable {
+            id: "mr-watch".to_owned(),
+        };
+        crate::catalogue::apply_change(&env.home, &env.catalogue(), &env.config.default_steps, &disable)
+            .expect("disable");
+        let agent = ship_the_merge_request(&env).await;
+        assert_eq!(agent.status, AgentStatus::Done);
+        assert!(!env.path(&agent.id).iter().any(|step| step.starts_with("mr-watch")));
+    }
+
+    #[tokio::test]
+    async fn hands_a_watch_that_never_settles_to_the_master_once() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                ..reading()
+            }),
+        );
+        env.clock.advance_minutes(121);
+        env.service.poll_merge_requests().await.expect("poll");
+        let held = env.agent(&agent.id);
+        assert_eq!(held.status, AgentStatus::Blocked);
+        assert_eq!(
+            held.status_reason.as_deref(),
+            Some("les MRs n'ont pas abouti en 120 min : lit les MRs")
+        );
+        // Resumed by the master, the watch goes on without a second alert.
+        env.service.resume(&agent.id, None).expect("resume");
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        let resumed = env.agent(&agent.id);
+        assert_eq!(
+            (resumed.status, resumed.status_reason.as_deref()),
+            (AgentStatus::Working, Some("pipeline en cours"))
+        );
+    }
+
+    #[tokio::test]
+    async fn goes_on_watching_after_a_restart_of_the_daemon() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        env.service.recover_after_restart().expect("recover");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+    }
 }

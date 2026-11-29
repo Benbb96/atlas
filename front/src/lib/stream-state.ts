@@ -45,6 +45,8 @@ export function streamReducer(state: StreamState, action: StreamAction): StreamS
         : { ...state, snapshot: { ...state.snapshot, messages: upsertMessage(state.snapshot.messages, action.message) } };
     case 'orchestrator':
       return { ...state, isOrchestratorBusy: action.busy };
+    case 'keepingAwake':
+      return state.snapshot === null ? state : { ...state, snapshot: { ...state.snapshot, isKeepingAwake: action.isKeepingAwake } };
     case 'reset':
       return state.snapshot === null ? state : { ...state, snapshot: { ...state.snapshot, messages: [] } };
     default: {

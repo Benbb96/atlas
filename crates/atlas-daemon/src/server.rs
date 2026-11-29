@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, HOST, ORIGIN, VARY,
@@ -28,25 +28,28 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::contract::{
-    BrickSummary, CatalogueDecisionInput, CreateAgentInput, DAEMON_NAME, DAEMON_VERSION, DaemonHealth, Issue,
-    LanguageInput, MessageRole, PostMessageInput, ServerEvent, Snapshot, TerminalClientEvent, TerminalServerEvent,
-    parse_repo_note,
+    BrickEnabledInput, BrickSummary, CatalogueDecisionInput, CreateAgentInput, DAEMON_NAME, DAEMON_VERSION,
+    DaemonHealth, Issue, LanguageInput, MessageRole, PostMessageInput, ServerEvent, Snapshot, TerminalClientEvent,
+    TerminalServerEvent, ToolView, parse_repo_note,
 };
 use crate::error::{Error, Result};
 use crate::mcp::McpServer;
 use crate::orchestrator::Orchestrator;
 use crate::service::{AgentService, Event, TerminalEvent};
 use crate::store::{MessageExtras, Store, to_agent_view};
+use crate::tools::ToolsProbe;
 
 pub struct ServerDeps {
     pub store: Store,
     pub service: AgentService,
     pub orchestrator: Orchestrator,
-    /// Shared secret the desktop shell, the agents' MCP client and the hooks present; keeps other
-    /// local programs and any browser out.
+    /// Secret of the master, held by the desktop shell and the orchestrator; keeps other local
+    /// programs and any browser out. The agents get one derived from it (`agent_token`).
     pub token: String,
     /// Told when a client that owns the token asks the daemon to stop, such as the desktop shell.
     pub stop: Arc<Notify>,
+    /// The tools of the machine the settings show, checked each time they are asked.
+    pub tools: Arc<dyn ToolsProbe>,
 }
 
 type AppState = Arc<ServerDeps>;
@@ -88,9 +91,56 @@ fn is_shell_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|(_, authority)| PAGE_HOSTS.contains(&hostname(authority.split('/').next().unwrap_or_default())))
 }
 
+/// The secret of one agent's sessions. It opens that agent's hooks and MCP endpoint and nothing
+/// else, so an agent, or a script it runs, can neither act as the master nor as another agent.
+pub(crate) fn agent_token(token: &str, agent_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("atlas-agent\n{token}\n{agent_id}"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Compares two secrets in a time that does not tell how much of a guess was right.
+fn is_same_secret(given: &str, expected: &str) -> bool {
+    given.len() == expected.len()
+        && given
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0
+}
+
+fn bearer(request: &Request) -> Option<&str> {
+    request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+}
+
+/// Whether the request carries the secret of the agent it is about, on a route an agent session calls.
+fn holds_agent_token(request: &Request, token: &str) -> bool {
+    let path = request.uri().path();
+    let agent_id = if let Some(agent_id) = path.strip_prefix("/mcp/agent/") {
+        Some(agent_id)
+    } else if path.starts_with("/hooks/") {
+        request
+            .headers()
+            .get("x-atlas-agent")
+            .and_then(|value| value.to_str().ok())
+    } else {
+        None
+    };
+    agent_id.is_some_and(|agent_id| {
+        !agent_id.is_empty()
+            && !agent_id.contains('/')
+            && bearer(request) == Some(agent_token(token, agent_id).as_str())
+    })
+}
+
 fn holds_token(request: &Request, token: &str) -> bool {
-    let headers = request.headers();
-    if headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()) == Some(format!("Bearer {token}").as_str()) {
+    if bearer(request).is_some_and(|given| is_same_secret(given, token)) {
         return true;
     }
     // A page cannot set a header on a WebSocket: the shell gives the token in the address instead.
@@ -99,7 +149,8 @@ fn holds_token(request: &Request, token: &str) -> bool {
         && uri.query().is_some_and(|query| {
             query
                 .split('&')
-                .any(|pair| pair.split_once('=') == Some((TOKEN_PARAMETER, token)))
+                .filter_map(|pair| pair.split_once('='))
+                .any(|(name, value)| name == TOKEN_PARAMETER && is_same_secret(value, token))
         })
 }
 
@@ -175,27 +226,33 @@ async fn local_only(request: Request, next: Next) -> Response {
 
 /// Refuses a client that does not hold the shared secret of this machine.
 async fn token_only(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if !holds_token(&request, &state.token) {
+    if !holds_token(&request, &state.token) && !holds_agent_token(&request, &state.token) {
         return missing_token();
     }
     next.run(request).await
 }
 
 fn snapshot(state: &ServerDeps) -> Result<Snapshot> {
+    let language = crate::language::current();
     Ok(Snapshot {
-        language: crate::language::current(),
+        language,
         bricks: state
             .service
             .catalogue()
             .values()
             .map(|brick| BrickSummary {
                 id: brick.id.clone(),
-                name: brick.name.clone(),
+                name: brick.label_name(language).to_owned(),
+                description: brick.label_description(language).to_owned(),
+                is_disabled: brick.is_disabled,
+                is_watch: brick.watch.is_some(),
+                max_passes: brick.max_passes,
             })
             .collect(),
         agents: state.service.views()?,
         messages: state.orchestrator.conversation()?,
         orchestrator_busy: state.orchestrator.is_busy(),
+        is_keeping_awake: state.service.is_keeping_awake(),
     })
 }
 
@@ -208,6 +265,10 @@ async fn get_health() -> axum::Json<DaemonHealth> {
         name: DAEMON_NAME,
         version: DAEMON_VERSION,
     })
+}
+
+async fn check_tools(State(state): State<AppState>) -> axum::Json<Vec<ToolView>> {
+    axum::Json(state.tools.check().await)
 }
 
 async fn stop_daemon(State(state): State<AppState>) -> Response {
@@ -306,6 +367,18 @@ async fn add_global_note(State(state): State<AppState>, body: Bytes) -> Response
     }
 }
 
+/// The master puts a brick out of service or back in; every client is told with a new snapshot.
+async fn set_brick_enabled(State(state): State<AppState>, Path(id): Path<String>, body: Bytes) -> Response {
+    let input: BrickEnabledInput = match parse_body(&body, Ok) {
+        Ok(input) => input,
+        Err(response) => return *response,
+    };
+    match state.service.set_brick_enabled(&id, input.is_enabled) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error, StatusCode::UNPROCESSABLE_ENTITY),
+    }
+}
+
 /// The master picks the language of the factory; every client is told with a new snapshot.
 async fn set_language(State(state): State<AppState>, body: Bytes) -> Response {
     let input: LanguageInput = match parse_body(&body, Ok) {
@@ -374,7 +447,7 @@ pub fn hook_output(service: &AgentService, event: &str, agent_id: &str, payload:
     let context = |event_name: &str, context: String| json!({ "hookSpecificOutput": { "hookEventName": event_name, "additionalContext": context } });
     Ok(match event {
         "stop" => service
-            .on_stop(agent_id)?
+            .on_stop(agent_id, payload)?
             .map(|reason| json!({ "decision": "block", "reason": reason })),
         "notification" => {
             service.on_idle(agent_id)?;
@@ -406,6 +479,16 @@ async fn run_hook(
     if !is_known || !crate::claude::HOOK_EVENTS.contains(&event.as_str()) {
         return error_response(StatusCode::BAD_REQUEST, &tr!("hook invalide", "invalid hook"));
     }
+    // A session Atlas closed, still ending its turn while the next one starts, speaks for nobody.
+    let session_id = headers
+        .get("x-atlas-session")
+        .and_then(|value| value.to_str().ok())
+        .filter(|session_id| !session_id.is_empty());
+    if let Some(session_id) = session_id
+        && !matches!(state.service.is_live_session(agent_id, session_id), Ok(true))
+    {
+        return axum::Json(json!({ "output": null })).into_response();
+    }
     let payload: Value = serde_json::from_slice(&body)
         .ok()
         .filter(Value::is_object)
@@ -429,7 +512,17 @@ async fn serve_mcp(server: McpServer, body: &Bytes) -> Response {
     }
 }
 
-async fn agent_mcp(State(state): State<AppState>, Path(agent_id): Path<String>, body: Bytes) -> Response {
+#[derive(Deserialize)]
+struct AgentMcpQuery {
+    session: Option<String>,
+}
+
+async fn agent_mcp(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    Query(query): Query<AgentMcpQuery>,
+    body: Bytes,
+) -> Response {
     match state.store.get_agent(&agent_id) {
         Ok(None) => unknown_agent(),
         Ok(Some(_)) => {
@@ -437,6 +530,7 @@ async fn agent_mcp(State(state): State<AppState>, Path(agent_id): Path<String>, 
                 McpServer::Agent {
                     service: state.service.clone(),
                     agent_id,
+                    session_id: query.session,
                 },
                 &body,
             )
@@ -472,8 +566,8 @@ async fn send_json(socket: &mut WebSocket, event: &impl serde::Serialize) -> boo
 /// What a client is sent for an event; none for one it does not hear of as such.
 fn to_server_event(event: Event) -> Option<ServerEvent> {
     Some(match event {
-        // Told with a whole snapshot, which carries the language.
-        Event::Language => return None,
+        // Told with a whole snapshot, which carries the language and the catalogue.
+        Event::Language | Event::Catalogue => return None,
         // An archived agent left the board: its last update must not bring it back.
         Event::Agent(agent) if agent.archived_at.is_some() => return None,
         Event::Agent(agent) => ServerEvent::Agent {
@@ -482,6 +576,7 @@ fn to_server_event(event: Event) -> Option<ServerEvent> {
         Event::Archived(agent_id) => ServerEvent::Archived { agent_id },
         Event::Message(message) => ServerEvent::Message { message },
         Event::Busy(busy) => ServerEvent::Orchestrator { busy },
+        Event::KeepingAwake(is_keeping_awake) => ServerEvent::KeepingAwake { is_keeping_awake },
         Event::Reset => ServerEvent::Reset,
     })
 }
@@ -519,7 +614,7 @@ async fn factory_socket(mut socket: WebSocket, state: AppState) {
         tokio::select! {
             event = events.recv() => {
                 let is_sent = match event {
-                    Ok(Event::Language) => send_snapshot(&mut socket, &state).await,
+                    Ok(Event::Language | Event::Catalogue) => send_snapshot(&mut socket, &state).await,
                     Ok(event) => match to_server_event(event) {
                         Some(event) => send_json(&mut socket, &event).await,
                         None => true,
@@ -591,6 +686,10 @@ async fn terminal_socket(mut socket: WebSocket, state: AppState, agent_id: Strin
                     }
                     Ok(TerminalEvent::Exit { agent_id: source, code }) if source == agent_id => Some(TerminalServerEvent::Exit { code }),
                     Ok(_) => None,
+                    // Too slow to follow, and the exit may be among what was missed.
+                    Err(RecvError::Lagged(_)) if !service.has_live_session(&agent_id) => {
+                        Some(TerminalServerEvent::Exit { code: None })
+                    }
                     // Too slow to follow: the screen is drawn again as it stands.
                     Err(RecvError::Lagged(_)) => match service.attach_terminal(&agent_id).filter(|_| is_attached) {
                         Some((screen, receiver)) => {
@@ -621,6 +720,7 @@ pub fn build_router(deps: ServerDeps) -> Router {
     let state = Arc::new(deps);
     let protected = Router::new()
         .route("/api/state", get(get_state))
+        .route("/api/tools", get(check_tools))
         .route("/api/daemon/stop", post(stop_daemon))
         .route("/api/agents", post(create_agent))
         .route("/api/agents/{id}/sessions", get(list_sessions))
@@ -632,6 +732,7 @@ pub fn build_router(deps: ServerDeps) -> Router {
         .route("/api/messages/{id}/catalogue-change", post(decide_catalogue_change))
         .route("/api/orchestrator/reset", post(reset_orchestrator))
         .route("/api/language", post(set_language))
+        .route("/api/bricks/{id}/enabled", post(set_brick_enabled))
         .route("/api/messages", post(post_message))
         .route("/hooks/{event}", post(run_hook))
         .route(

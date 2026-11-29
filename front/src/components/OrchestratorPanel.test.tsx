@@ -9,6 +9,7 @@ import { OrchestratorPanel } from './OrchestratorPanel';
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.localStorage.clear();
 });
 
 function message(id: string, text: string): ChatMessage {
@@ -73,5 +74,27 @@ describe('OrchestratorPanel', () => {
     renderPanel([message('m1', 'Bonjour')]);
     fireEvent.click(screen.getByRole('button', { name: 'Nouvelle conversation' }));
     expect(await screen.findByText("l'orchestrateur réfléchit encore")).toBeTruthy();
+  });
+
+  it('widens with the arrow keys, remembers it, and restores the default on a double click', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 800));
+    renderPanel([]);
+    const handle = screen.getByRole('separator');
+    const panel = screen.getByRole('complementary');
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(panel.style.getPropertyValue('--orchestrator-width')).toBe('336px');
+    expect(window.localStorage.getItem('atlas-orchestrator-width')).toBe('336');
+
+    fireEvent.doubleClick(handle);
+    expect(panel.style.getPropertyValue('--orchestrator-width')).toBe('');
+    expect(window.localStorage.getItem('atlas-orchestrator-width')).toBeNull();
+  });
+
+  it('opens at the width it was left at', () => {
+    window.localStorage.setItem('atlas-orchestrator-width', '400');
+    renderPanel([]);
+    expect(screen.getByRole('complementary').style.getPropertyValue('--orchestrator-width')).toBe('400px');
+    expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('400');
   });
 });

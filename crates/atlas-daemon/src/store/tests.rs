@@ -6,6 +6,7 @@
 use super::*;
 use crate::clock::tests::TestClock;
 use crate::contract::REPORT_FIELD;
+use crate::testing::ids;
 
 pub(crate) fn step(brick_id: &str, state: StepState) -> NewStep {
     NewStep {
@@ -28,6 +29,7 @@ pub(crate) fn new_agent(ticket_ref: &str, steps: Vec<NewStep>) -> NewAgent {
         note: None,
         owns_worktree: true,
         mr_url: None,
+        feature_id: None,
         steps,
     }
 }
@@ -115,6 +117,30 @@ fn patches_only_the_given_fields_and_can_clear_one() {
 }
 
 #[test]
+fn reads_each_agent_with_its_feature() {
+    let (store, _) = store();
+    let feature = store
+        .create_feature("Compte boutique", Some("SHOP-10"))
+        .expect("feature");
+    let grouped = store
+        .create_agent(&NewAgent {
+            feature_id: Some(feature.id.clone()),
+            ..new_agent("SHOP-1", workflow())
+        })
+        .expect("agent");
+    let alone = store.create_agent(&new_agent("SHOP-2", workflow())).expect("agent");
+    assert_eq!(grouped.feature.as_ref(), Some(&feature));
+    assert_eq!(alone.feature, None);
+    assert_eq!(store.get_feature(&feature.id).expect("read"), Some(feature.clone()));
+    assert_eq!(store.get_feature("feature-x").expect("read"), None);
+    let patch = AgentPatch {
+        feature_id: Some(None),
+        ..AgentPatch::default()
+    };
+    assert_eq!(store.update_agent(&grouped.id, patch).expect("patch").feature, None);
+}
+
+#[test]
 fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
     let (store, _) = store();
     let agent = store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent");
@@ -130,6 +156,7 @@ fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
     let patch = StepPatch {
         output: Some(Some(output)),
         usage: Some(Some(usage)),
+        tool_calls: Some(Some(17)),
         findings: Some(Some(2)),
         ..StepPatch::default()
     };
@@ -139,7 +166,36 @@ fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
         step.output.as_ref().expect("output").keys().collect::<Vec<_>>(),
         ["zeta", "alpha"]
     );
-    assert_eq!((step.usage, step.findings), (Some(usage), Some(2)));
+    assert_eq!(
+        (step.usage, step.tool_calls, step.findings),
+        (Some(usage), Some(17), Some(2))
+    );
+}
+
+#[test]
+fn opens_a_registry_whose_steps_never_counted_their_tool_calls() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("atlas.db");
+    let agent_id = {
+        let store = Store::open(&path, TestClock::new().clock()).expect("store");
+        store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent").id
+    };
+    Connection::open(&path)
+        .expect("db")
+        .execute_batch("ALTER TABLE agent_steps DROP COLUMN tool_calls")
+        .expect("earlier schema");
+    let store = Store::open(&path, TestClock::new().clock()).expect("migrated");
+    let step_id = store.require_agent(&agent_id).expect("agent").steps[0].id.clone();
+    assert_eq!(store.require_agent(&agent_id).expect("agent").steps[0].tool_calls, None);
+    let patch = StepPatch {
+        tool_calls: Some(Some(3)),
+        ..StepPatch::default()
+    };
+    store.update_step(&step_id, patch).expect("patch");
+    assert_eq!(
+        store.require_agent(&agent_id).expect("agent").steps[0].tool_calls,
+        Some(3)
+    );
 }
 
 #[test]
@@ -147,7 +203,11 @@ fn shows_the_report_of_the_last_finished_step_that_wrote_one() {
     let (store, _) = store();
     let agent = store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent");
     assert_eq!(to_agent_view(&agent).report, None);
-    let output: StepOutput = [(REPORT_FIELD.to_owned(), "# Rapport".to_owned())].into();
+    let output: StepOutput = [
+        ("summary".to_owned(), "Écrit".to_owned()),
+        (REPORT_FIELD.to_owned(), "# Rapport".to_owned()),
+    ]
+    .into();
     let patch = StepPatch {
         state: Some(StepState::Done),
         ended_at: Some(Some("2026-01-01T10:05:00.000Z".into())),
@@ -155,9 +215,15 @@ fn shows_the_report_of_the_last_finished_step_that_wrote_one() {
         ..StepPatch::default()
     };
     store.update_step(&agent.steps[0].id, patch).expect("patch");
-    let report = to_agent_view(&store.require_agent(&agent.id).expect("agent"))
-        .report
-        .expect("report");
+    let view = to_agent_view(&store.require_agent(&agent.id).expect("agent"));
+    // The step shows what else it delivered; its report is shown apart.
+    let delivered: Vec<(&str, &str)> = view.steps[0]
+        .delivered
+        .iter()
+        .map(|field| (field.name.as_str(), field.text.as_str()))
+        .collect();
+    assert_eq!(delivered, [("summary", "Écrit")]);
+    let report = view.report.expect("report");
     assert_eq!(
         (report.step_name.as_str(), report.markdown.as_str()),
         ("QUALIFICATION", "# Rapport")
@@ -270,6 +336,7 @@ fn lists_the_messages_after_a_date_with_their_card_and_actions() {
     let cleared_at = iso((clock.clock())());
     clock.advance_minutes(1);
     let card = MessageCard {
+        merge_requests: Vec::new(),
         ticket_ref: "SHOP-1".into(),
         steps: vec![CardStep {
             name: "Plan".into(),
@@ -339,13 +406,17 @@ fn keeps_the_memory_and_setup_of_a_project_when_it_is_saved_again() {
         (["host is api.test".to_owned()].as_slice(), Some("pnpm install"))
     );
     assert_eq!(saved.base_branch.as_deref(), Some("develop"));
-    // A project renamed at the same path replaces the old one.
-    store
+    // A project renamed at the same path replaces the old one, and keeps its memory and setup.
+    let renamed = store
         .save_repo(&RepoRecord {
             name: "boutique".into(),
             ..repo
         })
         .expect("rename");
+    assert_eq!(
+        (renamed.notes.as_slice(), renamed.setup.as_deref()),
+        (["host is api.test".to_owned()].as_slice(), Some("pnpm install"))
+    );
     assert_eq!(
         store
             .list_repos()
@@ -384,9 +455,9 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
                    note TEXT, stop_blocks INTEGER NOT NULL DEFAULT 0, last_summary TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                  CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL,
                    step_id TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, outcome TEXT);
-                 INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, step_id, status, step_started_at, last_summary, created_at, updated_at)
-                   VALUES ('a1', 'SHOP-1', 'Old', '/repos/shop', '/wt', 'feat/x', 'tests', 'working', '2025-01-01T00:00:00.000Z', 'done so far', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
-                          ('a2', 'SHOP-2', 'Gone', '/repos/shop', '/wt2', 'feat/y', 'verification', 'done', '2025-01-01T00:00:00.000Z', NULL, '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
+                 INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, step_id, status, step_started_at, last_summary, mr_url, created_at, updated_at)
+                   VALUES ('a1', 'SHOP-1', 'Old', '/repos/shop', '/wt', 'feat/x', 'tests', 'working', '2025-01-01T00:00:00.000Z', 'done so far', NULL, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                          ('a2', 'SHOP-2', 'Gone', '/repos/shop', '/wt2', 'feat/y', 'verification', 'done', '2025-01-01T00:00:00.000Z', NULL, 'https://gitlab.com/team/shop/-/merge_requests/2', '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
                  INSERT INTO sessions VALUES ('s1', 'a1', 'reviewer', 'opus', 'review', '2025-01-01T00:00:00.000Z', NULL, NULL),
                                              ('s2', 'a1', 'author', 'sonnet', 'tests', '2025-01-01T00:00:00.000Z', NULL, NULL);",
             )
@@ -419,8 +490,17 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
         Some("done so far")
     );
     assert_eq!((agent.base_branch.as_str(), agent.owns_worktree), ("main", true));
+    assert_eq!(agent.feature, None);
     let done = store.require_agent("a2").expect("done");
     assert_eq!((done.step_id.as_str(), done.steps[5].state), ("ship", StepState::Done));
+    // The single merge request of an earlier version moves to the table of all of them.
+    let urls: Vec<&str> = done
+        .merge_requests
+        .iter()
+        .map(|merge_request| merge_request.url.as_str())
+        .collect();
+    assert_eq!(urls, ["https://gitlab.com/team/shop/-/merge_requests/2"]);
+    assert!(agent.merge_requests.is_empty());
     let groups: Vec<String> = store
         .list_sessions("a1")
         .expect("sessions")
@@ -432,4 +512,64 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
     drop(store);
     let reopened = Store::open(&path, TestClock::new().clock()).expect("reopen");
     assert_eq!(reopened.require_agent("a1").expect("agent").steps.len(), 6);
+    assert_eq!(reopened.require_agent("a2").expect("done").merge_requests.len(), 1);
+}
+
+#[test]
+fn records_each_merge_request_of_an_agent_once() {
+    let (store, _) = store();
+    let agent = store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent");
+    let urls = ids(&[
+        "https://github.com/cairn/shop/pull/1",
+        "https://gitlab.com/team/api/-/merge_requests/2",
+    ]);
+    assert_eq!(
+        store.add_merge_requests(&agent.id, &urls[..1]).expect("first"),
+        urls[..1]
+    );
+    assert_eq!(store.add_merge_requests(&agent.id, &urls).expect("both"), urls[1..]);
+    let recorded: Vec<String> = store
+        .require_agent(&agent.id)
+        .expect("agent")
+        .merge_requests
+        .into_iter()
+        .map(|merge_request| merge_request.url)
+        .collect();
+    assert_eq!(recorded, urls);
+}
+
+#[test]
+fn leaves_out_a_row_it_cannot_read_instead_of_failing_the_list() {
+    let (store, _) = store();
+    let kept = store.create_agent(&new_agent("SHOP-1", workflow())).expect("kept");
+    let unreadable = store
+        .create_agent(&new_agent("SHOP-2", workflow()))
+        .expect("unreadable");
+    store
+        .add_message(MessageRole::User, "lisible", None, MessageExtras::default())
+        .expect("readable");
+    store
+        .add_message(MessageRole::User, "illisible", None, MessageExtras::default())
+        .expect("unreadable");
+    {
+        let db = store.db();
+        db.execute("UPDATE agents SET status = 'dreaming' WHERE id = ?", [&unreadable.id])
+            .expect("status");
+        db.execute("UPDATE messages SET kind = 'hologram' WHERE text = 'illisible'", [])
+            .expect("kind");
+    }
+    let ids: Vec<String> = store
+        .list_agents(true)
+        .expect("agents")
+        .into_iter()
+        .map(|agent| agent.id)
+        .collect();
+    assert_eq!(ids, [kept.id]);
+    let texts: Vec<String> = store
+        .list_messages(None)
+        .expect("messages")
+        .into_iter()
+        .map(|message| message.text)
+        .collect();
+    assert_eq!(texts, ["lisible"]);
 }

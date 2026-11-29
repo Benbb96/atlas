@@ -21,6 +21,15 @@ export type StepState = "upcoming" | "current" | "done" | "skipped" | "external"
 export type StepUsage = { inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, };
 
 /**
+ * One field a step handed over as it closed.
+ */
+export type StepField = { name: string, 
+/**
+ * Markdown, written by the agent.
+ */
+text: string, };
+
+/**
  * One step of an agent's own workflow: a brick of the catalogue, with what it cost.
  */
 export type AgentStepView = { id: string, brickId: string, name: string, state: StepState, 
@@ -31,13 +40,83 @@ pass: number, model: string, startedAt: string | null, endedAt: string | null,
 /**
  * Milliseconds spent waiting for the master during the step.
  */
-waitMs: number, usage: StepUsage | null, };
+waitMs: number, usage: StepUsage | null, 
+/**
+ * Tools called during the step, its subagents included; none until the step is closed.
+ */
+toolCalls: number | null, 
+/**
+ * Review steps: findings at the threshold reported by the pass.
+ */
+findings: number | null, 
+/**
+ * What the step delivered: the fields its brick asks of `complete_step`, in the brick's
+ * order. The report is left out, sent apart as the agent's report.
+ */
+delivered: Array<StepField>, };
 
 export type AgentReport = { 
 /**
  * Name of the step that wrote it.
  */
 stepName: string, markdown: string, writtenAt: string, };
+
+/**
+ * A piece of work several agents deliver together, such as an epic: the board draws it as a frame.
+ */
+export type FeatureView = { id: string, title: string, 
+/**
+ * Reference of the epic in the tracker, when there is one.
+ */
+epicRef: string | null, };
+
+/**
+ * A forge Atlas reads merge requests from.
+ */
+export type Forge = "github" | "gitlab";
+
+/**
+ * Where a merge request stands on its forge.
+ */
+export type MergeRequestState = "open" | "draft" | "merged" | "closed";
+
+/**
+ * The checks of the last commit of a merge request, all of them taken together.
+ */
+export type PipelineState = "none" | "running" | "success" | "failed" | "canceled";
+
+/**
+ * A merge request of an agent, as the board shows it.
+ */
+export type MergeRequestView = { url: string, 
+/**
+ * None for a link of a forge Atlas does not read: it is only shown.
+ */
+forge: Forge | null, 
+/**
+ * Path of the project on the forge, or the host of a forge Atlas does not read.
+ */
+project: string, number: number | null, 
+/**
+ * What the forge last said, none until Atlas has read it or for a forge it does not read.
+ */
+title: string | null, state: MergeRequestState | null, pipeline: PipelineState | null, 
+/**
+ * Threads still open that wait for an answer: new ones, or answered ones someone wrote in since.
+ */
+pendingThreads: number, 
+/**
+ * Threads still open that the agent answered, with nothing written since.
+ */
+answeredThreads: number, 
+/**
+ * ISO date of the last reading, none before the first.
+ */
+checkedAt: string | null, 
+/**
+ * Why the last reading failed (forge tool missing, access refused), none when it worked.
+ */
+readError: string | null, };
 
 export type AgentView = { id: string, ticketRef: string, title: string, 
 /**
@@ -63,7 +142,11 @@ stepStartedAt: string,
 /**
  * ISO date the agent started waiting, none when not waiting.
  */
-waitingSince: string | null, mrUrl: string | null, 
+waitingSince: string | null, 
+/**
+ * Merge requests the agent opened or was given, one per repository, in the order they came.
+ */
+mergeRequests: Array<MergeRequestView>, 
 /**
  * Session currently attached to the agent's terminal, none when closed.
  */
@@ -71,7 +154,11 @@ liveSessionId: string | null,
 /**
  * Latest rendering written for the master, shown without reopening the session.
  */
-report: AgentReport | null, createdAt: string, updatedAt: string, };
+report: AgentReport | null, 
+/**
+ * The feature the orchestrator put the agent in, none for a work on its own.
+ */
+feature: FeatureView | null, createdAt: string, updatedAt: string, };
 
 export type SessionView = { id: string, agentId: string, 
 /**
@@ -83,14 +170,18 @@ group: string, model: string,
  */
 stepId: string, startedAt: string, endedAt: string | null, outcome: string | null, };
 
-export type MessageKind = "text" | "launch" | "decision" | "workflow";
+export type MessageKind = "text" | "launch" | "decision" | "workflow" | "merge-request";
 
 export type CardStep = { name: string, state: StepState, };
 
 /**
  * What a launch, decision or workflow message shows besides its reason.
  */
-export type MessageCard = { ticketRef: string, steps: Array<CardStep>, };
+export type MessageCard = { ticketRef: string, steps: Array<CardStep>, 
+/**
+ * Links of the merge requests a merge request card follows, none for the other cards.
+ */
+mergeRequests: Array<string>, };
 
 /**
  * A change to the master's catalogue in `~/.atlas`, proposed by the orchestrator and applied only
@@ -125,7 +216,24 @@ text: string, card: MessageCard | null,
  */
 actions: Array<MessageAction>, agentId: string | null, createdAt: string, };
 
-export type BrickSummary = { id: string, name: string, };
+export type BrickSummary = { id: string, name: string, description: string, 
+/**
+ * Out of service: offered to no new workflow, nor added by the daemon.
+ */
+isDisabled: boolean, 
+/**
+ * Run by the daemon itself: the watch of the merge requests.
+ */
+isWatch: boolean, 
+/**
+ * Review and watch bricks: passes allowed before the master is asked.
+ */
+maxPasses: number | null, };
+
+/**
+ * Body of `POST /api/bricks/:id/enabled`: the master puts a brick out of service or back in.
+ */
+export type BrickEnabledInput = { isEnabled: boolean, };
 
 export type Snapshot = { 
 /**
@@ -147,12 +255,16 @@ messages: Array<ChatMessage>,
 /**
  * True while the orchestrator is thinking, so a client that connects mid-run shows it.
  */
-orchestratorBusy: boolean, };
+orchestratorBusy: boolean, 
+/**
+ * True while `caffeinate` keeps the machine awake for the agents still in their workflow.
+ */
+isKeepingAwake: boolean, };
 
 /**
  * Messages pushed on `GET /ws`.
  */
-export type ServerEvent = { "type": "snapshot", snapshot: Snapshot, } | { "type": "agent", agent: AgentView, } | { "type": "archived", agentId: string, } | { "type": "message", message: ChatMessage, } | { "type": "orchestrator", busy: boolean, } | { "type": "reset" };
+export type ServerEvent = { "type": "snapshot", snapshot: Snapshot, } | { "type": "agent", agent: AgentView, } | { "type": "archived", agentId: string, } | { "type": "message", message: ChatMessage, } | { "type": "orchestrator", busy: boolean, } | { "type": "keepingAwake", isKeepingAwake: boolean, } | { "type": "reset" };
 
 /**
  * Messages pushed on `GET /ws/terminal/:agentId`.
@@ -168,6 +280,19 @@ export type TerminalClientEvent = { "type": "input", data: string, } | { "type":
  * Answer of `GET /api/health`.
  */
 export type DaemonHealth = { name: string, version: string, };
+
+/**
+ * A tool of the machine Atlas relies on, as `GET /api/tools` checks it.
+ */
+export type ToolId = "claude" | "caffeinate" | "gh" | "glab";
+
+export type ToolState = "ready" | "signed-out" | "unavailable" | "unsupported";
+
+export type ToolView = { id: ToolId, state: ToolState, 
+/**
+ * What the tool said: its version, the accounts it holds, or why it fails.
+ */
+detail: string | null, };
 
 /**
  * A project Atlas can launch agents in.

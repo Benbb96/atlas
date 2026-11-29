@@ -1,0 +1,425 @@
+// Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Following the merge requests of the agents on their forge: their state, their pipeline and
+//! their open threads, read again as long as something may still change.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+
+use crate::brick::Brick;
+use crate::clock::{iso, parse_iso};
+use crate::contract::{AgentStatus, PipelineState, StepOutput};
+use crate::error::{Result, refuse};
+use crate::forge::parse_merge_request_url;
+use crate::language::tr;
+use crate::store::{AgentPatch, AgentRecord, MergeRequestRecord, StepRecord};
+use crate::workflow::is_over_threshold;
+
+use super::{AgentService, Event};
+
+/// Field a watch step writes: the feedback the next steps fix and answer.
+pub(super) const FEEDBACK_FIELD: &str = "feedback";
+
+/// How often a merge request is read while it is awaited: a pipeline runs, or the agent waits for its feedback.
+const AWAITED_INTERVAL: Duration = Duration::from_secs(30);
+/// How often an open merge request nobody waits for is read, so the board stays true.
+const IDLE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// Whether a merge request is to be read again now.
+fn is_due(merge_request: &MergeRequestRecord, is_awaited: bool, now: DateTime<Utc>) -> bool {
+    // Merged or closed and read since: nothing more will happen on it.
+    if merge_request.state.is_some_and(|state| state.is_final()) && merge_request.read_error.is_none() {
+        return false;
+    }
+    let Some(checked_at) = merge_request.checked_at.as_deref().and_then(parse_iso) else {
+        return true;
+    };
+    let is_running = merge_request.pipeline == Some(PipelineState::Running);
+    let interval = if is_awaited || is_running {
+        AWAITED_INTERVAL
+    } else {
+        IDLE_INTERVAL
+    };
+    (now - checked_at).to_std().is_ok_and(|elapsed| elapsed >= interval)
+}
+
+/// The record without what changes at every reading: two readings that say the same are not news.
+fn without_stamp(merge_request: &MergeRequestRecord) -> MergeRequestRecord {
+    MergeRequestRecord {
+        checked_at: None,
+        ..merge_request.clone()
+    }
+}
+
+impl AgentService {
+    /// Reads again the merge requests that are due, and tells the clients of those that changed.
+    pub async fn poll_merge_requests(&self) -> Result<()> {
+        for agent in self.store().list_agents(false)? {
+            self.poll_agent_merge_requests(&agent).await?;
+        }
+        Ok(())
+    }
+
+    async fn poll_agent_merge_requests(&self, agent: &AgentRecord) -> Result<()> {
+        self.read_due_merge_requests(agent).await?;
+        self.advance_watch(&agent.id).await
+    }
+
+    async fn read_due_merge_requests(&self, agent: &AgentRecord) -> Result<()> {
+        let is_awaited = self.is_awaiting_merge_requests(agent);
+        let mut is_changed = false;
+        for merge_request in &agent.merge_requests {
+            let Some(reference) = parse_merge_request_url(&merge_request.url) else {
+                continue;
+            };
+            if !is_due(merge_request, is_awaited, self.now()) {
+                continue;
+            }
+            let reading = self.0.deps.forge.read(reference).await;
+            if let Err(error) = &reading {
+                tracing::warn!("{}: {error}", merge_request.url);
+            }
+            self.store().save_reading(&agent.id, &merge_request.url, &reading)?;
+            let Some(fresh) = self.store().get_agent(&agent.id)? else {
+                return Ok(());
+            };
+            is_changed |= fresh
+                .merge_requests
+                .iter()
+                .find(|candidate| candidate.url == merge_request.url)
+                .is_some_and(|candidate| without_stamp(candidate) != without_stamp(merge_request));
+        }
+        if is_changed && let Some(fresh) = self.store().get_agent(&agent.id)? {
+            // An agent archived during the reading stays off the board.
+            if fresh.archived_at.is_none() {
+                self.emit(Event::Agent(Box::new(fresh)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the agent's workflow waits on its merge requests right now.
+    fn is_awaiting_merge_requests(&self, agent: &AgentRecord) -> bool {
+        self.watch_step(agent).is_some()
+    }
+
+    /// The current step of an agent at work when the daemon runs it, with its brick.
+    fn watch_step<'a>(&self, agent: &'a AgentRecord) -> Option<(&'a StepRecord, Brick)> {
+        if agent.status != AgentStatus::Working {
+            return None;
+        }
+        let step = agent.current_step()?;
+        let brick = self.brick(&step.brick_id).ok()?;
+        brick.watch.is_some().then_some((step, brick))
+    }
+
+    /// Moves on an agent whose step watches its merge requests, once they said all they had to
+    /// say: every pipeline done, and then, when all are green, a while without a new comment.
+    async fn advance_watch(&self, agent_id: &str) -> Result<()> {
+        let Some(agent) = self.store().get_agent(agent_id)? else {
+            return Ok(());
+        };
+        let Some((step, brick)) = self.watch_step(&agent) else {
+            self.quiet_since().remove(agent_id);
+            return Ok(());
+        };
+        let Some(watch) = brick.watch else {
+            return Ok(());
+        };
+        let now = self.now();
+        if is_over_threshold(&brick, &agent, now) && !agent.threshold_alerted {
+            return self.hold_watch(&agent, &brick);
+        }
+        let open: Vec<&MergeRequestRecord> = agent
+            .merge_requests
+            .iter()
+            .filter(|merge_request| parse_merge_request_url(&merge_request.url).is_some())
+            .filter(|merge_request| !merge_request.state.is_some_and(|state| state.is_final()))
+            .collect();
+        if open.is_empty() {
+            let text = "No open merge request to watch: they are merged or closed, or none was opened.";
+            return self.finish_watch(&agent, step, text.to_owned(), 0).await;
+        }
+        if let Some(unread) = open
+            .iter()
+            .find(|merge_request| merge_request.checked_at.is_none() || merge_request.read_error.is_some())
+        {
+            let reason = match &unread.read_error {
+                Some(error) => tr!(
+                    "lecture de la MR impossible : {error}",
+                    "the MR cannot be read: {error}"
+                ),
+                None => tr!("lit les MRs", "reading the MRs"),
+            };
+            return self.set_watch_reason(&agent, reason);
+        }
+        if open
+            .iter()
+            .any(|merge_request| merge_request.pipeline == Some(PipelineState::Running))
+        {
+            self.quiet_since().remove(agent_id);
+            return self.set_watch_reason(&agent, tr!("pipeline en cours", "pipeline running"));
+        }
+        if open
+            .iter()
+            .any(|merge_request| merge_request.pipeline == Some(PipelineState::Failed))
+        {
+            let (text, findings) = feedback(&open);
+            return self.finish_watch(&agent, step, text, findings).await;
+        }
+        // Every pipeline is green, or there is none: the reviewers that come after it get their say.
+        let heads: String = open
+            .iter()
+            .map(|merge_request| merge_request.head_sha.as_deref().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(",");
+        let green_since = {
+            let mut quiet = self.quiet_since();
+            let entry = quiet.entry(agent_id.to_owned()).or_insert_with(|| (heads.clone(), now));
+            if entry.0 != heads {
+                *entry = (heads, now);
+            }
+            entry.1
+        };
+        let last_comment = open
+            .iter()
+            .flat_map(|merge_request| &merge_request.threads)
+            .filter_map(|thread| parse_iso(&thread.last_note_at))
+            .max();
+        let quiet_from = last_comment.map_or(green_since, |comment| comment.max(green_since));
+        let quiet = chrono::Duration::minutes(i64::from(watch.quiet_minutes));
+        if now - quiet_from < quiet {
+            let until = quiet_from + quiet;
+            return self.set_watch_reason(
+                &agent,
+                tr!(
+                    "pipeline verte, attend les retours jusqu'à {}",
+                    "pipeline green, waiting for feedback until {}",
+                    until.with_timezone(&chrono::Local).format("%H:%M")
+                ),
+            );
+        }
+        self.quiet_since().remove(agent_id);
+        let (text, findings) = feedback(&open);
+        self.finish_watch(&agent, step, text, findings).await
+    }
+
+    fn set_watch_reason(&self, agent: &AgentRecord, reason: String) -> Result<()> {
+        if agent.status_reason.as_deref() != Some(reason.as_str()) {
+            self.update(
+                &agent.id,
+                AgentPatch {
+                    status_reason: Some(Some(reason)),
+                    ..AgentPatch::default()
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Closes the watch step with the feedback it gathered: the review loop takes it from there.
+    async fn finish_watch(&self, agent: &AgentRecord, step: &StepRecord, text: String, findings: u32) -> Result<()> {
+        let mut output = StepOutput::new();
+        output.insert(FEEDBACK_FIELD.to_owned(), text);
+        self.close_step(&agent.id, &step.id, output, Some(findings)).await?;
+        Ok(())
+    }
+
+    /// Stops a watch that lasts past its threshold: a pipeline that never ends, a merge request
+    /// nobody can read. The master decides; resumed, the watch goes on without a second alert.
+    fn hold_watch(&self, agent: &AgentRecord, brick: &Brick) -> Result<()> {
+        let reason = tr!(
+            "les MRs n'ont pas abouti en {} min : {}",
+            "the MRs did not settle within {} min: {}",
+            brick.threshold_minutes,
+            agent.status_reason.clone().unwrap_or_default()
+        );
+        self.update(
+            &agent.id,
+            AgentPatch {
+                status: Some(AgentStatus::Blocked),
+                status_reason: Some(Some(reason.clone())),
+                waiting_since: Some(Some(iso(self.now()))),
+                threshold_alerted: Some(true),
+                ..AgentPatch::default()
+            },
+        )?;
+        self.warn_master(
+            &tr!(
+                "{} : {reason}. Que voulez-vous faire ?",
+                "{}: {reason}. What do you want to do?",
+                agent.ticket_ref
+            ),
+            Some(&agent.id),
+        )?;
+        Ok(())
+    }
+
+    /// The agent answers a thread of one of its merge requests.
+    pub async fn reply_to_thread(&self, agent_id: &str, thread_id: &str, body: &str) -> Result<String> {
+        let agent = self.store().require_agent(agent_id)?;
+        let found = agent.merge_requests.iter().find_map(|merge_request| {
+            let thread = merge_request.threads.iter().find(|thread| thread.id == thread_id)?;
+            Some((merge_request, thread, parse_merge_request_url(&merge_request.url)?))
+        });
+        let Some((merge_request, _, reference)) = found else {
+            refuse!(
+                "thread inconnu : {thread_id}. Les ids des threads ouverts sont dans la section feedback du dossier.",
+                "unknown thread: {thread_id}. The ids of the open threads are in the feedback section of the file."
+            );
+        };
+        let url = merge_request.url.clone();
+        let note_id = match self
+            .0
+            .deps
+            .forge
+            .reply(reference, thread_id.to_owned(), body.to_owned())
+            .await
+        {
+            Ok(note_id) => note_id,
+            Err(error) => refuse!("réponse non publiée : {error}", "answer not posted: {error}"),
+        };
+        self.store().record_answer(agent_id, &url, thread_id, &note_id)?;
+        self.emit(Event::Agent(Box::new(self.store().require_agent(agent_id)?)));
+        Ok("Answer posted in the thread.".to_owned())
+    }
+
+    /// The threads the feedback of the last watch pass handed over that are still open and that
+    /// the agent has not answered since: a step that answers threads does not close before.
+    pub(super) fn unanswered_threads(&self, agent: &AgentRecord) -> Vec<String> {
+        let Some(pass) = agent.steps.iter().rev().find(|step| {
+            step.state == crate::contract::StepState::Done
+                && self.brick(&step.brick_id).is_ok_and(|brick| brick.watch.is_some())
+        }) else {
+            return Vec::new();
+        };
+        let feedback = pass
+            .output
+            .as_ref()
+            .and_then(|output| output.get(FEEDBACK_FIELD))
+            .cloned()
+            .unwrap_or_default();
+        let since = pass.ended_at.clone().unwrap_or_default();
+        agent
+            .merge_requests
+            .iter()
+            .flat_map(|merge_request| {
+                merge_request.threads.iter().filter(|thread| {
+                    feedback.contains(&thread_marker(&thread.id))
+                        && merge_request
+                            .answers
+                            .get(&thread.id)
+                            .is_none_or(|answer| answer.answered_at < since)
+                })
+            })
+            .map(|thread| thread.id.clone())
+            .collect()
+    }
+}
+
+/// How the feedback names a thread, so the answers can be checked against it.
+fn thread_marker(thread_id: &str) -> String {
+    format!("thread `{thread_id}`")
+}
+
+/// What a watch pass hands over: for each merge request, its failed jobs and its threads waiting
+/// for an answer, with the count of findings they make.
+fn feedback(open: &[&MergeRequestRecord]) -> (String, u32) {
+    let mut lines = Vec::new();
+    let mut findings = 0u32;
+    for merge_request in open {
+        let pending: Vec<_> = merge_request.pending_threads().collect();
+        let is_failed = merge_request.pipeline == Some(PipelineState::Failed);
+        lines.push(format!(
+            "### {}",
+            merge_request.title.as_deref().map_or_else(
+                || merge_request.url.clone(),
+                |title| format!("{title} ({})", merge_request.url)
+            )
+        ));
+        if is_failed {
+            findings += u32::try_from(merge_request.failed_jobs.len().max(1)).unwrap_or(u32::MAX);
+            lines.push("Pipeline failed. Failed jobs:".to_owned());
+            lines.extend(merge_request.failed_jobs.iter().map(|job| match &job.url {
+                Some(url) => format!("- {}: {url}", job.name),
+                None => format!("- {}", job.name),
+            }));
+            if merge_request.failed_jobs.is_empty() {
+                lines.push("- (the forge names none: read the pipeline of the merge request)".to_owned());
+            }
+        } else {
+            lines.push("Pipeline green.".to_owned());
+        }
+        if pending.is_empty() {
+            lines.push("No thread waits for an answer.".to_owned());
+        } else {
+            findings += u32::try_from(pending.len()).unwrap_or(u32::MAX);
+            lines.push("Threads waiting for an answer:".to_owned());
+            for thread in pending {
+                let place = match (&thread.path, thread.line) {
+                    (Some(path), Some(line)) => format!("{path}:{line}"),
+                    (Some(path), None) => path.clone(),
+                    _ => "general".to_owned(),
+                };
+                lines.push(format!(
+                    "- {}, {place}, by {}, {}",
+                    thread_marker(&thread.id),
+                    thread.author,
+                    thread.url
+                ));
+                lines.extend(thread.excerpt.lines().map(|line| format!("  > {line}")));
+            }
+        }
+    }
+    (lines.join("\n"), findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::{MergeRequestState, PipelineState};
+
+    fn record(
+        state: Option<MergeRequestState>,
+        pipeline: Option<PipelineState>,
+        checked_at: Option<&str>,
+    ) -> MergeRequestRecord {
+        MergeRequestRecord {
+            url: "https://github.com/cairn/shop/pull/1".to_owned(),
+            state,
+            pipeline,
+            checked_at: checked_at.map(str::to_owned),
+            ..MergeRequestRecord::default()
+        }
+    }
+
+    #[test]
+    fn reads_a_merge_request_again_sooner_while_something_runs() {
+        let now = parse_iso("2026-01-01T10:01:00.000Z").expect("now");
+        let minute_ago = Some("2026-01-01T10:00:00.000Z");
+        let open = Some(MergeRequestState::Open);
+        assert!(is_due(&record(None, None, None), false, now));
+        assert!(!is_due(
+            &record(open, Some(PipelineState::Success), minute_ago),
+            false,
+            now
+        ));
+        assert!(is_due(
+            &record(open, Some(PipelineState::Success), minute_ago),
+            true,
+            now
+        ));
+        assert!(is_due(
+            &record(open, Some(PipelineState::Running), minute_ago),
+            false,
+            now
+        ));
+        assert!(!is_due(
+            &record(Some(MergeRequestState::Merged), None, Some("2025-01-01T00:00:00.000Z")),
+            true,
+            now
+        ));
+    }
+}

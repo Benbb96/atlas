@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { AgentView } from '@/lib/contract';
+import type { BoardGroup } from './board';
 import { currentStep } from './steps';
 
 export const COLUMN_WIDTH = 208;
@@ -9,6 +10,13 @@ export const COLUMN_GAP = 24;
 /** Row header (24) + gap (8) + card (104). */
 export const ROW_HEIGHT = 136;
 export const ROW_GAP = 32;
+/** Space between a feature's frame and its rows. */
+export const FRAME_PADDING = 20;
+export const FRAME_HEADER_HEIGHT = 52;
+/** A frame stays wide enough for its header even around a row of one step. */
+export const FRAME_MIN_CONTENT_WIDTH = 2 * COLUMN_WIDTH + COLUMN_GAP;
+/** Space between two features, and between the last one and the agents of no feature. */
+export const GROUP_GAP = 40;
 export const MIN_ZOOM = 0.4;
 export const MAX_ZOOM = 1.5;
 
@@ -19,12 +27,13 @@ export const VIEW_MARGIN = 48;
 
 /**
  * First view of the board: as much of it as fits at a readable zoom, anchored top-left
- * so the first steps are always in sight.
+ * so the first steps are always in sight. `left` is where the content starts, left of the
+ * rows when a frame surrounds them.
  */
-export function initialViewport(contentWidth: number, viewportWidth: number): { x: number; y: number; zoom: number } {
+export function initialViewport(contentWidth: number, viewportWidth: number, left = 0): { x: number; y: number; zoom: number } {
   const fit = (viewportWidth - 2 * VIEW_MARGIN) / Math.max(contentWidth, 1);
   const zoom = Math.min(1, Math.max(READABLE_ZOOM, fit));
-  return { x: VIEW_MARGIN, y: VIEW_MARGIN * 0.75, zoom };
+  return { x: VIEW_MARGIN - left * zoom, y: VIEW_MARGIN * 0.75, zoom };
 }
 
 export interface Bounds {
@@ -58,22 +67,56 @@ function rowWidth(cellCount: number): number {
   return Math.max(0, cellCount * (COLUMN_WIDTH + COLUMN_GAP) - COLUMN_GAP);
 }
 
-/** Width of the widest row: what the first view and the zoom limits are computed from. */
-export function boardWidth(agents: readonly AgentView[]): number {
-  return Math.max(0, ...agents.map((agent) => rowWidth(rowCellCount(agent))));
-}
-
 export interface RowNodeLayout {
   id: string;
   position: { x: number; y: number };
   width: number;
 }
 
-/** Rows stacked top to bottom in the given order; steps run left to right inside each, aligned by position. */
-export function layoutRows(agents: readonly AgentView[]): RowNodeLayout[] {
-  return agents.map((agent, index) => ({
-    id: agent.id,
-    position: { x: 0, y: index * (ROW_HEIGHT + ROW_GAP) },
-    width: rowWidth(rowCellCount(agent)),
-  }));
+export interface FrameLayout {
+  /** Id of the feature the frame draws. */
+  id: string;
+  position: { x: number; y: number };
+  width: number;
+  height: number;
+}
+
+export interface BoardLayout {
+  frames: FrameLayout[];
+  /** Rows of a collapsed feature are left out: only its frame's header is drawn. */
+  rows: RowNodeLayout[];
+  bounds: Bounds;
+}
+
+/**
+ * The groups stacked top to bottom in the given order. Every row starts at x 0 so the steps line
+ * up across the board; a feature's frame reaches out left of its rows by its padding.
+ */
+export function layoutBoard(groups: readonly BoardGroup[], collapsedFeatureIds: ReadonlySet<string>): BoardLayout {
+  const frames: FrameLayout[] = [];
+  const rows: RowNodeLayout[] = [];
+  const stack = (agents: readonly AgentView[], top: number): number => {
+    agents.forEach((agent, index) => {
+      rows.push({ id: agent.id, position: { x: 0, y: top + index * (ROW_HEIGHT + ROW_GAP) }, width: rowWidth(rowCellCount(agent)) });
+    });
+    return agents.length * (ROW_HEIGHT + ROW_GAP) - ROW_GAP;
+  };
+  let top = 0;
+  let right = 0;
+  for (const group of groups) {
+    const widest = Math.max(0, ...group.agents.map((agent) => rowWidth(rowCellCount(agent))));
+    if (group.feature === null) {
+      top += stack(group.agents, top) + GROUP_GAP;
+      right = Math.max(right, widest);
+      continue;
+    }
+    const isCollapsed = collapsedFeatureIds.has(group.feature.id);
+    const height = isCollapsed ? FRAME_HEADER_HEIGHT : FRAME_HEADER_HEIGHT + stack(group.agents, top + FRAME_HEADER_HEIGHT) + FRAME_PADDING;
+    const width = Math.max(FRAME_MIN_CONTENT_WIDTH, widest) + 2 * FRAME_PADDING;
+    frames.push({ id: group.feature.id, position: { x: -FRAME_PADDING, y: top }, width, height });
+    top += height + GROUP_GAP;
+    right = Math.max(right, width - FRAME_PADDING);
+  }
+  const left = frames.length > 0 ? -FRAME_PADDING : 0;
+  return { frames, rows, bounds: { x: left, y: 0, width: right - left, height: Math.max(0, top - GROUP_GAP) } };
 }

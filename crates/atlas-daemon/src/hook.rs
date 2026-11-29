@@ -21,11 +21,12 @@ pub fn run_hook(event: &str, environment: impl Fn(&str) -> Option<String>, paylo
         return None;
     }
     let path = format!("/hooks/{event}");
+    let session_id = environment("ATLAS_SESSION_ID").unwrap_or_default();
     let request = Request {
         method: "POST",
         path: &path,
         token: Some(&token),
-        headers: &[("X-Atlas-Agent", &agent_id)],
+        headers: &[("X-Atlas-Agent", &agent_id), ("X-Atlas-Session", &session_id)],
         body: Some(if payload.trim().is_empty() { "{}" } else { payload }),
     };
     let response = send(atlas_link::port_of(&url).ok()?, &request, HOOK_TIMEOUT).ok()?;
@@ -71,6 +72,7 @@ mod tests {
             "ATLAS_URL" => Some(format!("http://127.0.0.1:{port}")),
             "ATLAS_AGENT_ID" => Some("agent-1".to_owned()),
             "ATLAS_TOKEN" => Some("secret".to_owned()),
+            "ATLAS_SESSION_ID" => Some("session-1".to_owned()),
             _ => None,
         }
     }
@@ -86,6 +88,7 @@ mod tests {
         let request = daemon.join().expect("daemon");
         assert!(request.starts_with("POST /hooks/stop HTTP/1.1\r\n"), "{request}");
         assert!(request.contains("Authorization: Bearer secret\r\n") && request.contains("X-Atlas-Agent: agent-1\r\n"));
+        assert!(request.contains("X-Atlas-Session: session-1\r\n"));
         assert!(request.ends_with("\r\n\r\n{}"));
     }
 

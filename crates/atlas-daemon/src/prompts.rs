@@ -14,6 +14,9 @@ use crate::workflow::{describe_path, looping_review, render_command};
 pub const NO_BRANCH_NOTICE: &str = "You have no branch yet: this work is about code that already exists elsewhere. Before reading or changing the code, find the branch to take over (for a merge request: its source branch, and its target branch as the base) then call work_on_branch. Atlas settles you there.";
 pub const NEW_STEP_PROMPT: &str =
     "New Atlas step: call next_step of the atlas MCP server for its instructions, then do it.";
+/// First prompt of a session reopened to hand it a message: the message itself comes through the
+/// start hook, since a command line can neither hold several lines nor quote them on Windows.
+pub const PENDING_MESSAGE_PROMPT: &str = "Your session was reopened with a message for you, given in the context of this session start: read it and act on it.";
 pub const RESUME_PROMPT: &str = "Your session was reopened. Call next_step of the atlas MCP server to find your step, check the real state of the folder (git status, git log), then resume where the work stopped.";
 
 /// Standing rules handed to every session at its start: how an agent works inside Atlas, whatever the step.
@@ -120,7 +123,13 @@ pub fn command_prompt(agent: &AgentRecord, step: &StepRecord, brick: &Brick, com
             ("failOn", &fail_on.join(", ")),
             ("passNote", &pass_note),
             ("repos", &linked_repos_line(agent, since)),
-            ("mrUrl", agent.mr_url.as_deref().unwrap_or_default()),
+            (
+                "mrUrl",
+                agent
+                    .merge_requests
+                    .first()
+                    .map_or("", |merge_request| &merge_request.url),
+            ),
         ],
     )
 }
@@ -166,9 +175,12 @@ pub fn step_brief(agent: &AgentRecord, step: &StepRecord, brick: &Brick) -> Stri
         format!("Workflow: {}", describe_path(agent)),
     ];
     lines.extend(agent.workspaces.iter().map(other_workspace_line));
-    if let Some(mr_url) = agent.mr_url.as_deref().filter(|url| !url.is_empty()) {
-        lines.push(format!("Merge request: {mr_url}"));
-    }
+    lines.extend(
+        agent
+            .merge_requests
+            .iter()
+            .map(|merge_request| format!("Merge request: {}", merge_request.url)),
+    );
     if agent.branch.is_empty() && brick.requires_clean_tree {
         lines.extend([String::new(), NO_BRANCH_NOTICE.to_owned()]);
     }

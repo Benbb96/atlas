@@ -3,6 +3,8 @@
 
 //! What Claude Code's hooks report about an agent's session, and what Atlas answers.
 
+use serde_json::Value;
+
 use crate::clock::elapsed_ms;
 use crate::contract::AgentStatus;
 use crate::error::Result;
@@ -43,16 +45,35 @@ impl AgentService {
             }
         }
         let agent = self.store().require_agent(agent_id)?;
-        if matches!(agent.status, AgentStatus::Waiting | AgentStatus::Blocked) {
-            self.update(agent_id, self.back_to_work_patch(&agent))?;
+        match agent.status {
+            AgentStatus::Waiting | AgentStatus::Blocked => {
+                self.update(agent_id, self.back_to_work_patch(&agent))?;
+            }
+            // Asked something once its work is delivered: at work again until its turn ends.
+            AgentStatus::Done => {
+                self.update(agent_id, Self::working_patch())?;
+            }
+            AgentStatus::Working => {}
         }
         Ok(())
     }
 
     /// Stop hook: an agent with work left is sent back to `next_step`. Capped so a confused agent
-    /// cannot loop forever. Returns the reason the stop is refused, none when the agent may stop.
-    pub fn on_stop(&self, agent_id: &str) -> Result<Option<&'static str>> {
+    /// cannot loop forever. An agent that ends its turn to wait for its subagents or a background
+    /// command is woken when they finish: sent back, it would only poll them, at a cost in tokens,
+    /// and the `next_step` it calls would give it its chances back each time. Returns the reason
+    /// the stop is refused, none when the agent may stop.
+    pub fn on_stop(&self, agent_id: &str, payload: &Value) -> Result<Option<&'static str>> {
         let agent = self.store().require_agent(agent_id)?;
+        // Woken again by its background tasks, the agent stays as it is until they are done.
+        if has_background_work(payload) {
+            return Ok(None);
+        }
+        // A reopened agent has no step to go back to: the turn it ends was all it was asked.
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+            return Ok(None);
+        }
         if agent.status != AgentStatus::Working || agent.stop_blocks >= MAX_STOP_BLOCKS {
             return Ok(None);
         }
@@ -64,10 +85,10 @@ impl AgentService {
             },
         )?;
         Ok(Some(
-            "Ton étape Atlas n'est pas close, et personne ne reprendra ton travail si tu t'arrêtes ici. \
-             Si tu n'as pas encore lu ses instructions ou si tu as un doute sur ce qui est attendu, appelle next_step. \
-             S'il reste du travail, continue-le. Si l'étape est finie et vérifiée, appelle complete_step. \
-             S'il te faut une décision du maître, appelle ask_user ; si tu ne peux pas avancer, block.",
+            "Your Atlas step is not closed, and nobody will take your work over if you stop here. \
+             If you have not read its instructions yet or are unsure what is expected, call next_step. \
+             If work is left, carry on with it. If the step is finished and checked, call complete_step. \
+             If you need a decision from the master, call ask_user; if you cannot move on, call block.",
         ))
     }
 
@@ -96,12 +117,22 @@ impl AgentService {
             Some(step) => Some((step, self.brick(&step.brick_id)?)),
             None => None,
         };
-        Ok(session_start_brief(
+        let mut brief = session_start_brief(
             &agent,
             current.as_ref().map(|(step, brick)| (*step, brick)),
             &self.projects().list_global_notes()?,
             &self.projects().list()?,
-        ))
+        );
+        let messages = self
+            .live(agent_id)
+            .map(|live| std::mem::take(&mut live.state().pending_messages))
+            .unwrap_or_default();
+        for message in messages {
+            brief.push_str(&format!(
+                "\n\nMessage for you, sent while your session was closed:\n{message}"
+            ));
+        }
+        Ok(brief)
     }
 
     /// Notification (idle prompt): the session waits for input. Expected while the master is asked;
@@ -124,4 +155,22 @@ impl AgentService {
         }));
         Ok(())
     }
+}
+
+/// Whether the Stop payload lists a background task still running. Claude Code names
+/// `background_tasks` the subagents, commands and monitors that will wake the session again; a
+/// task with a final status no longer will.
+fn has_background_work(payload: &Value) -> bool {
+    const FINISHED: [&str; 5] = ["completed", "failed", "killed", "stopped", "cancelled"];
+    payload
+        .get("background_tasks")
+        .and_then(Value::as_array)
+        .is_some_and(|tasks| {
+            tasks.iter().any(|task| {
+                !task
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| FINISHED.contains(&status))
+            })
+        })
 }

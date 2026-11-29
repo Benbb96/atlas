@@ -23,11 +23,31 @@ describe('MarkdownMessage', () => {
     expect(container.textContent).not.toContain('**');
   });
 
+  it('frames a table so it scrolls instead of squeezing its columns', () => {
+    const { container } = renderMarkdown('| Fichier | Rôle |\n| --- | --- |\n| `a.ts` | entrée |');
+    const frame = screen.getByRole('region', { name: 'Tableau' });
+    expect(frame.tabIndex).toBe(0);
+    const table = container.querySelector('.atlas-markdown-table > table');
+    expect(table?.querySelectorAll('th')).toHaveLength(2);
+    expect(table?.querySelector('td code')?.textContent).toBe('a.ts');
+  });
+
   it('opens links in a new tab without giving the page access to the opener', () => {
     renderMarkdown('La [MR](https://gitlab.example.com/mr/1) est ouverte.');
     const link = screen.getByRole('link', { name: 'MR' });
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('keeps mailto links', () => {
+    renderMarkdown('Écrire à [Léa](mailto:lea@example.com).');
+    expect(screen.getByRole('link', { name: 'Léa' }).getAttribute('href')).toBe('mailto:lea@example.com');
+  });
+
+  it.each(['docs/plan.md', '/api/agents', '#/agents/a1', '../README.md'])('renders the link %j that would open the application itself as text', (href) => {
+    const { container } = renderMarkdown(`Voir [le plan](${href}).`);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(container.textContent).toBe('Voir le plan.');
   });
 
   it('keeps its elements when the factory sends new agents, so a selection survives', () => {

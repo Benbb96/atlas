@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use crate::contract::{AgentStatus, RepoView, StepOutput, StepState};
-use crate::store::{AgentRecord, ExtraWorkspace, StepRecord};
+use crate::contract::{AgentStatus, FeatureView, RepoView, StepOutput, StepState};
+use crate::store::{AgentRecord, ExtraWorkspace, MergeRequestRecord, StepRecord};
 
 /// Compares a text handed to an agent or to the orchestrator with the one pinned under `name`:
 /// a prompt only changes on purpose. `ATLAS_UPDATE_FIXTURES=1 cargo test` rewrites the pinned ones.
@@ -35,6 +35,7 @@ pub(crate) fn step(id: &str, brick_id: &str, name: &str, state: StepState, model
         ended_at: None,
         wait_ms: 0,
         usage: None,
+        tool_calls: None,
         output: None,
         session_id: None,
         head_sha: None,
@@ -121,7 +122,10 @@ pub(crate) fn review_agent() -> AgentRecord {
         step_started_at: "2026-01-01T11:30:00.000Z".to_owned(),
         step_wait_ms: 0,
         waiting_since: None,
-        mr_url: Some("https://forge.test/mr/4".to_owned()),
+        merge_requests: vec![MergeRequestRecord {
+            url: "https://forge.test/mr/4".to_owned(),
+            ..MergeRequestRecord::default()
+        }],
         live_session_id: None,
         approval_requested: false,
         threshold_alerted: false,
@@ -129,6 +133,11 @@ pub(crate) fn review_agent() -> AgentRecord {
         stop_blocks: 0,
         owns_worktree: true,
         archived_at: None,
+        feature: Some(FeatureView {
+            id: "feature-1".to_owned(),
+            title: "Compte boutique".to_owned(),
+            epic_ref: Some("SHOP-10".to_owned()),
+        }),
         created_at: "2026-01-01T10:00:00.000Z".to_owned(),
         updated_at: "2026-01-01T11:30:00.000Z".to_owned(),
     }
@@ -139,7 +148,7 @@ pub(crate) fn detached_agent() -> AgentRecord {
     AgentRecord {
         branch: String::new(),
         workspaces: Vec::new(),
-        mr_url: None,
+        merge_requests: Vec::new(),
         note: None,
         steps: vec![step(
             "d1",

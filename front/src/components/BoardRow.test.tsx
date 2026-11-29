@@ -3,7 +3,7 @@
 
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeAgent, makeStep } from '@/test/fixtures';
+import { makeAgent, makeMergeRequest, makeStep } from '@/test/fixtures';
 import { BoardRow } from './BoardRow';
 
 afterEach(cleanup);
@@ -14,7 +14,7 @@ const renderRow = (agent: ReturnType<typeof makeAgent>) => render(<BoardRow agen
 describe('BoardRow', () => {
   it('ends the row of a finished agent with its card, after the last step', () => {
     const steps = [makeStep({ id: 's1', name: 'Plan', state: 'done' }), makeStep({ id: 's2', name: 'Revue', state: 'done' })];
-    renderRow(makeAgent({ status: 'done', steps, mrUrl: 'https://git.example/mr/1' }));
+    renderRow(makeAgent({ status: 'done', steps, mergeRequests: [makeMergeRequest()] }));
     const card = screen.getByRole('button', { name: /PROJ-1, proj, Export CSV, terminé/ });
     const lastStep = screen.getByText('Revue');
     expect(lastStep.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -28,6 +28,14 @@ describe('BoardRow', () => {
   it('shows the other projects as tags next to the project name', () => {
     renderRow(makeAgent({ extraRepos: ['api', 'docs'] }));
     const heading = screen.getByRole('heading');
-    expect(heading.textContent).toBe('PROJ-1projapidocs');
+    expect(heading.textContent).toBe('PROJ-1: Export CSVprojapidocs');
+  });
+
+  it('names the workflow by its ticket and its title, the ticket alone when it has no title', () => {
+    const { unmount } = renderRow(makeAgent());
+    expect(screen.getByRole('region', { name: 'PROJ-1: Export CSV, proj' })).toBeTruthy();
+    unmount();
+    renderRow(makeAgent({ title: 'PROJ-1' }));
+    expect(screen.getByRole('heading').textContent).toBe('PROJ-1proj');
   });
 });

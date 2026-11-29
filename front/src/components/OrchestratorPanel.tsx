@@ -1,9 +1,17 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
+import { cn } from 'cn';
 import type { AgentView, ChatMessage } from '@/lib/contract';
 import { resetOrchestrator } from '@/lib/api-client';
+import {
+  MAX_ORCHESTRATOR_WIDTH,
+  MIN_ORCHESTRATOR_WIDTH,
+  clampOrchestratorWidth,
+  readOrchestratorWidth,
+  storeOrchestratorWidth,
+} from '@/lib/orchestrator-width';
 import { useMessages } from '@/hooks/use-messages';
 import { ChatMessageItem } from './ChatMessageItem';
 import { Composer } from './Composer';
@@ -23,6 +31,9 @@ export function OrchestratorPanel({ messages, agents, isBusy, now, onOpenAgent }
   const text = useMessages();
   const threadRef = useRef<HTMLDivElement>(null);
   const [resetError, setResetError] = useState<string | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  /** Null while the layout's default width holds, which grows with the window. */
+  const [width, setWidth] = useState<number | null>(readOrchestratorWidth);
 
   // The thread is `relative` so that visually hidden text (sr-only is absolutely positioned) scrolls
   // with it: anchored to the page instead, it stretched the document below the viewport.
@@ -42,8 +53,74 @@ export function OrchestratorPanel({ messages, agents, isBusy, now, onOpenAgent }
     }
   };
 
+  const startResize = (event: PointerEvent<HTMLDivElement>): void => {
+    const aside = asideRef.current;
+    if (event.button !== 0 || aside === null) return;
+    // Without it the drag selects the text of the board and the thread.
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = aside.getBoundingClientRect().width;
+    // Stays null on a plain click, so the two clicks of a reset never pin the default width.
+    let draggedWidth: number | null = null;
+    const follow = (move: globalThis.PointerEvent): void => {
+      // The panel sits on the right: dragging its left border leftwards widens it.
+      draggedWidth = clampOrchestratorWidth(startWidth + startX - move.clientX, window.innerWidth);
+      setWidth(draggedWidth);
+    };
+    const finish = (): void => {
+      handle.removeEventListener('pointermove', follow);
+      handle.removeEventListener('pointerup', finish);
+      handle.removeEventListener('pointercancel', finish);
+      if (draggedWidth !== null) storeOrchestratorWidth(draggedWidth);
+    };
+    handle.addEventListener('pointermove', follow);
+    handle.addEventListener('pointerup', finish);
+    handle.addEventListener('pointercancel', finish);
+  };
+
+  const nudgeWidth = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const step = event.key === 'ArrowLeft' ? 16 : event.key === 'ArrowRight' ? -16 : 0;
+    const aside = asideRef.current;
+    if (step === 0 || aside === null) return;
+    event.preventDefault();
+    const next = clampOrchestratorWidth(aside.getBoundingClientRect().width + step, window.innerWidth);
+    setWidth(next);
+    storeOrchestratorWidth(next);
+  };
+
+  const resetWidth = (): void => {
+    setWidth(null);
+    storeOrchestratorWidth(null);
+  };
+
   return (
-    <aside aria-label={text.orchestrator.title} className="flex h-[560px] w-full flex-none flex-col border-t border-border bg-background lg:h-auto lg:w-[320px] lg:border-l lg:border-t-0 xl:w-[360px] 2xl:w-[400px]">
+    <aside
+      ref={asideRef}
+      aria-label={text.orchestrator.title}
+      style={width === null ? undefined : ({ '--orchestrator-width': `${width}px` } as CSSProperties)}
+      className={cn(
+        'relative flex h-[560px] w-full flex-none flex-col border-t border-border bg-background lg:h-auto lg:border-l lg:border-t-0',
+        // The max width mirrors MIN_BOARD_WIDTH: a window made narrower after the drag still leaves the board its share.
+        width === null ? 'lg:w-[320px] xl:w-[360px] 2xl:w-[400px]' : 'lg:w-(--orchestrator-width) lg:max-w-[calc(100vw-480px)]',
+      )}
+    >
+      {/* Only beside the board: stacked below it, the panel takes the full width. */}
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={text.orchestrator.resize}
+        aria-valuemin={MIN_ORCHESTRATOR_WIDTH}
+        aria-valuemax={MAX_ORCHESTRATOR_WIDTH}
+        aria-valuenow={width ?? undefined}
+        title={text.orchestrator.resizeHint}
+        onPointerDown={startResize}
+        onKeyDown={nudgeWidth}
+        onDoubleClick={resetWidth}
+        className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize touch-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors hover:before:bg-foreground/25 focus-visible:before:w-0.5 focus-visible:before:bg-ring lg:block"
+      />
       <div className="flex h-14 flex-none items-center gap-2.5 border-b border-border bg-background pl-5 pr-3">
         <OrchestratorCore isBusy={isBusy} />
         <span className="text-[15px] font-semibold">{text.orchestrator.title}</span>

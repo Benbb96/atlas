@@ -7,7 +7,7 @@ import { cn } from 'cn';
 import { useMessages } from '@/hooks/use-messages';
 import { MarkdownMessage } from './MarkdownMessage';
 
-export type CardKind = Exclude<MessageKind, 'text'>;
+export type CardKind = Exclude<MessageKind, 'text' | 'merge-request'>;
 
 const CHIP_LOOK: Record<StepState, string> = {
   ['upcoming']: 'border-dashed border-slot text-subtle',

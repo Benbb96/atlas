@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
 
 use super::*;
-use crate::contract::{AgentStatus, CreateAgentInput, RepoInput};
+use crate::contract::{AgentStatus, CreateAgentInput, RepoInput, ToolId, ToolState, ToolView};
 use crate::orchestrator::{ClaudeResult, ClaudeRun, ClaudeRunner};
 use crate::store::AgentRecord;
 use crate::testing::{Env, TOKEN, ids, settle};
@@ -56,12 +56,45 @@ fn factory() -> Factory {
         orchestrator,
         token: TOKEN.to_owned(),
         stop: Arc::clone(&stop),
+        tools: Arc::new(FakeTools),
     });
     Factory {
         env,
         router,
         stop,
         runs,
+    }
+}
+
+/// Claude Code and gh are set up, glab is signed out, caffeinate is missing.
+struct FakeTools;
+
+impl ToolsProbe for FakeTools {
+    fn check(&self) -> crate::tools::ToolsFuture {
+        Box::pin(async {
+            vec![
+                ToolView {
+                    id: ToolId::Claude,
+                    state: ToolState::Ready,
+                    detail: Some("2.1.0 (Claude Code)".to_owned()),
+                },
+                ToolView {
+                    id: ToolId::Caffeinate,
+                    state: ToolState::Unavailable,
+                    detail: None,
+                },
+                ToolView {
+                    id: ToolId::Gh,
+                    state: ToolState::Ready,
+                    detail: Some("github.com (octocat)".to_owned()),
+                },
+                ToolView {
+                    id: ToolId::Glab,
+                    state: ToolState::SignedOut,
+                    detail: None,
+                },
+            ]
+        })
     }
 }
 
@@ -168,12 +201,19 @@ mod rest_api {
         let answer = factory.get("/api/state").await;
         assert_eq!(answer.status, StatusCode::OK);
         let body = answer.json();
-        assert!(
-            body["bricks"]
-                .as_array()
-                .expect("bricks")
-                .contains(&json!({ "id": "review", "name": "Review" }))
+        let bricks = body["bricks"].as_array().expect("bricks");
+        let review = bricks.iter().find(|brick| brick["id"] == "review").expect("review");
+        assert_eq!(
+            (&review["name"], &review["isDisabled"], &review["maxPasses"]),
+            (&json!("Revue"), &json!(false), &json!(3))
         );
+        assert!(
+            review["description"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Un agent neuf"))
+        );
+        let watch = bricks.iter().find(|brick| brick["id"] == "mr-watch").expect("mr-watch");
+        assert_eq!(watch["isWatch"], true);
         let agent = &body["agents"][0];
         assert_eq!(
             (&agent["ticketRef"], &agent["title"], &agent["status"]),
@@ -204,6 +244,44 @@ mod rest_api {
         // The refusals the page shows follow.
         let answer = factory.post("/api/agents/unknown/resume", None).await;
         assert_eq!(answer.json(), json!({ "error": "unknown agent" }));
+    }
+
+    #[tokio::test]
+    async fn puts_a_brick_out_of_service_and_back_from_the_settings() {
+        let factory = factory();
+        let is_disabled = |state: Value, id: &str| {
+            state["bricks"]
+                .as_array()
+                .expect("bricks")
+                .iter()
+                .find(|brick| brick["id"] == id)
+                .expect("brick")["isDisabled"]
+                .clone()
+        };
+        // A brick another one in service depends on stays: the master is told why.
+        let refused = factory
+            .post(
+                "/api/bricks/address-threads/enabled",
+                Some(json!({ "isEnabled": false })),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.json()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": "le catalogue ne tiendrait plus : mr-watch : fixedBy cite une brique désactivée (address-threads)" })
+            )
+        );
+        let disabled = factory
+            .post("/api/bricks/mr-watch/enabled", Some(json!({ "isEnabled": false })))
+            .await;
+        assert_eq!(disabled.status, StatusCode::NO_CONTENT);
+        assert_eq!(is_disabled(factory.get("/api/state").await.json(), "mr-watch"), true);
+        let enabled = factory
+            .post("/api/bricks/mr-watch/enabled", Some(json!({ "isEnabled": true })))
+            .await;
+        assert_eq!(enabled.status, StatusCode::NO_CONTENT);
+        assert_eq!(is_disabled(factory.get("/api/state").await.json(), "mr-watch"), false);
     }
 
     #[tokio::test]
@@ -283,6 +361,7 @@ mod rest_api {
             (Method::POST, "/api/notes".to_owned()),
             (Method::POST, "/api/orchestrator/reset".to_owned()),
             (Method::POST, "/api/messages".to_owned()),
+            (Method::GET, "/api/tools".to_owned()),
             (Method::GET, "/ws".to_owned()),
             (Method::GET, format!("/ws/terminal/{id}")),
             // The token is read in the address of a socket only, and must be the right one.
@@ -539,6 +618,20 @@ mod daemon_lifecycle {
     }
 
     #[tokio::test]
+    async fn tells_the_state_of_the_tools_it_relies_on() {
+        let answer = factory().get("/api/tools").await;
+        assert_eq!(
+            answer.json(),
+            json!([
+                { "id": "claude", "state": "ready", "detail": "2.1.0 (Claude Code)" },
+                { "id": "caffeinate", "state": "unavailable", "detail": null },
+                { "id": "gh", "state": "ready", "detail": "github.com (octocat)" },
+                { "id": "glab", "state": "signed-out", "detail": null },
+            ])
+        );
+    }
+
+    #[tokio::test]
     async fn stops_only_for_a_client_that_holds_the_token() {
         let factory = factory();
         let stopped = Arc::clone(&factory.stop);
@@ -554,6 +647,112 @@ mod daemon_lifecycle {
             StatusCode::ACCEPTED
         );
         waiting.await.expect("stop requested");
+    }
+
+    #[tokio::test]
+    async fn ignores_the_hooks_and_tools_of_a_session_atlas_closed() {
+        let factory = factory();
+        let agent = factory.launched().await;
+        let live = agent.live_session_id.clone().expect("session");
+        let send = |path: String, session: &str, body: Value| {
+            let request = axum::http::Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(HOST, HOST_HEADER)
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header("x-atlas-agent", agent.id.clone())
+                .header("x-atlas-session", session.to_owned());
+            let router = factory.router.clone();
+            async move {
+                let response = router
+                    .oneshot(request.body(Body::from(body.to_string())).expect("request"))
+                    .await
+                    .expect("response");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("body");
+                serde_json::from_slice::<Value>(&bytes).expect("json")
+            }
+        };
+        assert_eq!(
+            send("/hooks/stop".to_owned(), "closed", json!({})).await,
+            json!({ "output": null })
+        );
+        assert!(!send("/hooks/stop".to_owned(), &live, json!({})).await["output"].is_null());
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "next_step", "arguments": {} } });
+        let stale = send(
+            format!("/mcp/agent/{}?session=closed", agent.id),
+            "closed",
+            call.clone(),
+        )
+        .await;
+        assert_eq!(stale["result"]["isError"], true);
+        assert!(
+            stale["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .starts_with("Atlas closed this session")
+        );
+        let current = send(format!("/mcp/agent/{}?session={live}", agent.id), &live, call).await;
+        assert_ne!(current["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn lets_an_agent_reach_its_own_routes_and_nothing_else() {
+        let factory = factory();
+        let agent = factory.launched().await;
+        let other = factory
+            .env
+            .launch(CreateAgentInput {
+                ticket_ref: "PROJ-225".to_owned(),
+                ..factory.env.launch_input()
+            })
+            .await;
+        let send = |path: String, agent_header: Option<String>, secret: String| {
+            let mut request = axum::http::Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(HOST, HOST_HEADER)
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, format!("Bearer {secret}"));
+            if let Some(agent_id) = agent_header {
+                request = request.header("x-atlas-agent", agent_id);
+            }
+            let router = factory.router.clone();
+            let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+            async move {
+                router
+                    .oneshot(request.body(Body::from(ping)).expect("request"))
+                    .await
+                    .expect("response")
+                    .status()
+            }
+        };
+        let secret = crate::server::agent_token(TOKEN, &agent.id);
+        assert_eq!(
+            send(format!("/mcp/agent/{}", agent.id), None, secret.clone()).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("/hooks/notification".to_owned(), Some(agent.id.clone()), secret.clone()).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(format!("/mcp/agent/{}", other.id), None, secret.clone()).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send("/hooks/notification".to_owned(), Some(other.id.clone()), secret.clone()).await,
+            StatusCode::UNAUTHORIZED
+        );
+        for path in ["/mcp/orchestrator", "/api/daemon/stop", "/api/messages"] {
+            assert_eq!(
+                send(path.to_owned(), None, secret.clone()).await,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
     }
 }
 
@@ -666,6 +865,7 @@ mod mcp_servers {
                 "request_repo",
                 "propose_note",
                 "ask_user",
+                "reply_to_thread",
                 "block"
             ]
         );
@@ -857,6 +1057,19 @@ mod mcp_servers {
             .call_tool(path, "archive_agent", json!({ "agentId": "ghost" }))
             .await;
         assert_eq!((ghost.as_str(), is_error), ("agent inconnu : ghost", true));
+        for (tool, arguments) in [
+            (
+                "set_workflow",
+                json!({ "agentId": "ghost", "steps": ["ship"], "reason": "x" }),
+            ),
+            (
+                "approve_step",
+                json!({ "agentId": "ghost", "approved": true, "reason": "x" }),
+            ),
+        ] {
+            let (refused, is_error) = factory.call_tool(path, tool, arguments).await;
+            assert_eq!((refused.as_str(), is_error), ("agent inconnu : ghost", true), "{tool}");
+        }
         let (told, _) = factory
             .call_tool(path, "broadcast", json!({ "text": "Pause à midi." }))
             .await;
@@ -1074,4 +1287,12 @@ fn launches_from_the_api_with_the_same_input_as_the_orchestrator() {
         (input.in_place, input.branch_type.as_deref()),
         (Some(true), Some("fix"))
     );
+}
+
+#[test]
+fn tells_a_secret_from_a_guess_of_any_length() {
+    assert!(is_same_secret("abc", "abc"));
+    for guess in ["abd", "ab", "abcd", ""] {
+        assert!(!is_same_secret(guess, "abc"), "{guess}");
+    }
 }

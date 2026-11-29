@@ -6,7 +6,7 @@
 //! The JSON Schema the daemon writes next to the bricks, for editors and CI, is derived from the
 //! type below; the rules of `validated` are the ones the daemon enforces.
 
-use crate::language::tr;
+use crate::language::{Language, tr};
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
@@ -58,7 +58,12 @@ pub struct Brick {
     /// What the brick does and when to use it: all the orchestrator reads to assemble a workflow.
     #[schemars(length(min = 1))]
     pub description: String,
-    #[schemars(length(min = 1))]
+    /// What the master reads of the brick in the settings, in his language; without it he reads
+    /// `name` and `description`, written for the orchestrator.
+    #[serde(default)]
+    pub labels: Option<BrickLabels>,
+    /// Model of the brick's sessions; none for a brick the daemon runs itself (`watch`).
+    #[serde(default)]
     pub model: String,
     /// Session group: consecutive bricks of the same group and model share one Claude Code session.
     #[schemars(regex(pattern = "^[a-z][a-z0-9-]*$"))]
@@ -93,7 +98,8 @@ pub struct Brick {
     /// Fields `complete_step` requires, each with what it must hold: the brick's section of the file.
     #[schemars(length(min = 1), inner(length(min = 1)), extend("propertyNames" = {"pattern": "^[a-z][A-Za-z0-9]*$"}))]
     pub writes: IndexMap<String, String>,
-    #[schemars(length(min = 1))]
+    /// What the agent is to do; none for a brick the daemon runs itself (`watch`).
+    #[serde(default)]
     pub instructions: String,
     /// Whether each step of the brick opens a session of its own, never carrying on in one of its group.
     #[serde(default)]
@@ -117,15 +123,98 @@ pub struct Brick {
     #[serde(default)]
     #[schemars(length(min = 1))]
     pub later_pass_model: Option<String>,
-    /// Review bricks: the brick that fixes the findings; the daemon alternates it with new passes.
+    /// Review bricks: the brick that fixes the findings, or the bricks in order; the daemon
+    /// alternates them with new passes.
+    #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(with = "Option<OneOrMany>")]
+    pub fixed_by: Vec<String>,
+    /// Run by the daemon itself, without a session: the step waits for the merge requests of the
+    /// agent, then hands over their failed pipelines and their open threads as findings.
     #[serde(default)]
-    #[schemars(regex(pattern = "^[a-z][a-z0-9-]*$"))]
-    pub fixed_by: Option<String>,
+    pub watch: Option<WatchSettings>,
+    /// Bricks after which the daemon adds this one by itself, as long as it is in service: the
+    /// master turns it off by disabling the brick.
+    #[serde(default)]
+    #[schemars(inner(regex(pattern = "^[a-z][a-z0-9-]*$")))]
+    pub follows: Vec<String>,
+    /// Whether the step may only close once the agent answered each thread its section of the
+    /// file hands over, with the `reply_to_thread` tool.
+    #[serde(default)]
+    pub answers_threads: bool,
     /// Set from the list of disabled bricks, never from the brick's file: a disabled brick stays
     /// known to the agents that already have it, and is offered to no new workflow.
     #[serde(skip)]
     #[schemars(skip)]
     pub is_disabled: bool,
+}
+
+/// The name and the description of a brick as the master reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrickLabels {
+    pub name: Localized,
+    pub description: Localized,
+}
+
+/// A text in each language Atlas speaks.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Localized {
+    #[schemars(length(min = 1))]
+    pub fr: String,
+    #[schemars(length(min = 1))]
+    pub en: String,
+}
+
+impl Localized {
+    pub fn get(&self, language: Language) -> &str {
+        match language {
+            Language::Fr => &self.fr,
+            Language::En => &self.en,
+        }
+    }
+
+    fn trimmed(self) -> Self {
+        Self {
+            fr: self.fr.trim().to_owned(),
+            en: self.en.trim().to_owned(),
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        !self.fr.is_empty() && !self.en.is_empty()
+    }
+}
+
+/// What a `watch` brick waits for before it hands over the feedback of the merge requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WatchSettings {
+    /// Minutes without any new comment once every pipeline is green, so that the reviewers that
+    /// come after the pipeline (bots included) have their say.
+    #[serde(default = "default_quiet_minutes")]
+    #[schemars(range(min = 1))]
+    pub quiet_minutes: u32,
+}
+
+fn default_quiet_minutes() -> u32 {
+    5
+}
+
+/// One brick id or several, as `fixedBy` takes them.
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(#[schemars(regex(pattern = "^[a-z][a-z0-9-]*$"))] String),
+    Many(#[schemars(inner(regex(pattern = "^[a-z][a-z0-9-]*$")), length(min = 1))] Vec<String>),
+}
+
+fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(match Option::<OneOrMany>::deserialize(deserializer)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(id)) => vec![id],
+        Some(OneOrMany::Many(ids)) => ids,
+    })
 }
 
 fn is_field_name(value: &str) -> bool {
@@ -142,9 +231,27 @@ fn id_rule() -> String {
 }
 
 impl Brick {
+    /// The name the master reads, in `language`.
+    pub fn label_name(&self, language: Language) -> &str {
+        self.labels
+            .as_ref()
+            .map_or(&self.name, |labels| labels.name.get(language))
+    }
+
+    /// The description the master reads, in `language`.
+    pub fn label_description(&self, language: Language) -> &str {
+        self.labels
+            .as_ref()
+            .map_or(&self.description, |labels| labels.description.get(language))
+    }
+
     /// The brick with its free texts trimmed, or what is wrong with it.
     pub fn validated(mut self) -> Result<Self, Vec<Issue>> {
         self.description = self.description.trim().to_owned();
+        self.labels = self.labels.map(|labels| BrickLabels {
+            name: labels.name.trimmed(),
+            description: labels.description.trimmed(),
+        });
         self.instructions = self.instructions.trim().to_owned();
         self.command = self.command.map(|command| command.trim().to_owned());
 
@@ -156,12 +263,22 @@ impl Brick {
         };
         require(is_brick_id(&self.id), "id", &id_rule());
         require(!self.name.is_empty(), "name", &tr!("texte vide", "empty text"));
+        if let Some(labels) = &self.labels {
+            let empty = tr!("un texte par langue, fr et en", "one text per language, fr and en");
+            require(labels.name.is_complete(), "labels.name", &empty);
+            require(labels.description.is_complete(), "labels.description", &empty);
+        }
         require(
             !self.description.is_empty(),
             "description",
             &tr!("texte vide", "empty text"),
         );
-        require(!self.model.is_empty(), "model", &tr!("texte vide", "empty text"));
+        let is_watch = self.watch.is_some();
+        require(
+            is_watch || !self.model.is_empty(),
+            "model",
+            &tr!("texte vide", "empty text"),
+        );
         require(is_brick_id(&self.session), "session", &id_rule());
         require(
             self.threshold_minutes > 0,
@@ -197,10 +314,24 @@ impl Brick {
             &tr!("texte vide", "empty text"),
         );
         require(
-            !self.instructions.is_empty(),
+            is_watch || !self.instructions.is_empty(),
             "instructions",
             &tr!("texte vide", "empty text"),
         );
+        require(
+            self.watch.is_none_or(|watch| watch.quiet_minutes > 0),
+            "watch.quietMinutes",
+            &tr!("entier positif attendu", "positive integer expected"),
+        );
+        require(
+            !is_watch || (self.command.is_none() && !self.subagents && self.skills.is_empty()),
+            "watch",
+            &tr!(
+                "une brique watch n'a pas de session : ni command, ni subagents, ni skills",
+                "a watch brick has no session: no command, subagents or skills"
+            ),
+        );
+        require(self.follows.iter().all(|id| is_brick_id(id)), "follows", &id_rule());
         require(
             self.command.as_deref() != Some(""),
             "command",
@@ -221,7 +352,7 @@ impl Brick {
             "laterPassModel",
             &tr!("texte vide", "empty text"),
         );
-        require(self.fixed_by.as_deref().is_none_or(is_brick_id), "fixedBy", &id_rule());
+        require(self.fixed_by.iter().all(|id| is_brick_id(id)), "fixedBy", &id_rule());
         require(
             !self.requires.contains(&self.id),
             "requires",
@@ -241,9 +372,14 @@ impl Brick {
             &tr!("laterPassModel demande maxPasses", "laterPassModel requires maxPasses"),
         );
         require(
-            self.fixed_by.is_none() || self.fail_on.is_some(),
+            self.fixed_by.is_empty() || self.fail_on.is_some() || is_watch,
             "failOn",
             &tr!("fixedBy demande failOn", "fixedBy requires failOn"),
+        );
+        require(
+            self.fixed_by.is_empty() || !is_watch || self.max_passes.is_some(),
+            "maxPasses",
+            &tr!("fixedBy demande maxPasses", "fixedBy requires maxPasses"),
         );
         if issues.is_empty() { Ok(self) } else { Err(issues) }
     }
@@ -271,10 +407,21 @@ pub fn catalogue_issues(bricks: &[Brick]) -> Vec<String> {
                 brick.id
             ));
         }
-        if let Some(fixed_by) = brick.fixed_by.as_deref().filter(|fixed_by| !ids.contains(fixed_by)) {
+        for fixed_by in brick
+            .fixed_by
+            .iter()
+            .filter(|fixed_by| !ids.contains(fixed_by.as_str()))
+        {
             issues.push(tr!(
                 "{} : fixedBy cite une brique inconnue ({fixed_by})",
                 "{}: fixedBy names an unknown brick ({fixed_by})",
+                brick.id
+            ));
+        }
+        for followed in brick.follows.iter().filter(|followed| !ids.contains(followed.as_str())) {
+            issues.push(tr!(
+                "{} : follows cite une brique inconnue ({followed})",
+                "{}: follows names an unknown brick ({followed})",
                 brick.id
             ));
         }
@@ -300,7 +447,7 @@ pub fn catalogue_issues(bricks: &[Brick]) -> Vec<String> {
                 brick.requires.join(", ")
             ));
         }
-        if let Some(fixed_by) = brick.fixed_by.as_deref().filter(|fixed_by| is_disabled(fixed_by)) {
+        for fixed_by in brick.fixed_by.iter().filter(|fixed_by| is_disabled(fixed_by)) {
             issues.push(tr!(
                 "{} : fixedBy cite une brique désactivée ({fixed_by})",
                 "{}: fixedBy names a disabled brick ({fixed_by})",
@@ -328,6 +475,23 @@ pub(crate) mod tests {
         assert!(brick.requires.is_empty() && !brick.subagents && !brick.fresh_session);
         assert!(brick.skills.is_empty() && brick.subagent_types.is_empty());
         assert_eq!(brick.command, None);
+    }
+
+    #[test]
+    fn speaks_to_the_master_in_his_language_and_falls_back_on_the_name() {
+        assert_eq!(brick(MINIMAL).expect("brick").label_name(Language::Fr), "Plan");
+        let labelled = brick(&format!(
+            "{MINIMAL}labels:\n  name: {{ fr: ' Plan détaillé ', en: Detailed plan }}\n  description: {{ fr: Un plan, en: A plan }}\n"
+        ))
+        .expect("brick");
+        assert_eq!(labelled.label_name(Language::Fr), "Plan détaillé");
+        assert_eq!(labelled.label_description(Language::En), "A plan");
+        let issues = brick(&format!(
+            "{MINIMAL}labels:\n  name: {{ fr: '', en: Plan }}\n  description: {{ fr: Un plan, en: A plan }}\n"
+        ))
+        .expect_err("issues");
+        let paths: Vec<&str> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(paths, ["labels.name"]);
     }
 
     #[test]
@@ -415,5 +579,43 @@ pub(crate) mod tests {
         bricks[2].is_disabled = true;
         bricks[3].is_disabled = true;
         assert!(catalogue_issues(&bricks).is_empty());
+    }
+
+    #[test]
+    fn takes_one_brick_or_several_to_fix_the_findings() {
+        let review = format!(
+            "{}maxPasses: 2\nfailOn: [high]\n",
+            MINIMAL.replace("id: plan", "id: review")
+        );
+        assert_eq!(
+            brick(&format!("{review}fixedBy: correction\n")).expect("one").fixed_by,
+            ["correction"]
+        );
+        assert_eq!(
+            brick(&format!("{review}fixedBy: [address-threads, ship]\n"))
+                .expect("several")
+                .fixed_by,
+            ["address-threads", "ship"]
+        );
+    }
+
+    #[test]
+    fn runs_a_watch_brick_without_a_model_nor_instructions_but_never_with_a_session_of_its_own() {
+        let watch = "id: mr-watch\nname: Watch\ndescription: Attend\nsession: watch\nthresholdMinutes: 60\nwrites: { feedback: Retours }\nwatch: {}\nmaxPasses: 3\nfixedBy: [address-threads, ship]\n";
+        let brick_ok = brick(watch).expect("watch");
+        assert_eq!(brick_ok.watch.map(|watch| watch.quiet_minutes), Some(5));
+        let issues = brick(&format!("{watch}subagents: true\n")).expect_err("session");
+        assert_eq!(issues[0].path, "watch");
+        let issues = brick(&watch.replace("maxPasses: 3\n", "")).expect_err("passes");
+        assert_eq!(issues[0].message, "fixedBy demande maxPasses");
+        // Without watch, the model and the instructions stay required.
+        let issues = brick(
+            &MINIMAL
+                .replace("model: opus\n", "")
+                .replace("instructions: Planifie\n", ""),
+        )
+        .expect_err("agent");
+        let paths: Vec<&str> = issues.iter().map(|issue| issue.path.as_str()).collect();
+        assert_eq!(paths, ["model", "instructions"]);
     }
 }

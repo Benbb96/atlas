@@ -6,19 +6,22 @@
 //! The schema and its migrations go back to the first version of Atlas: a registry created by any
 //! earlier version opens as it is.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::clock::{Clock, iso};
 use crate::contract::{
-    AgentStatus, ChatMessage, MessageAction, MessageCard, MessageKind, MessageRole, RepoView, SessionView, StepOutput,
-    StepState, StepUsage,
+    AgentStatus, ChatMessage, FeatureView, MergeRequestState, MessageAction, MessageCard, MessageKind, MessageRole,
+    PipelineState, RepoView, SessionView, StepOutput, StepState, StepUsage,
 };
 use crate::error::{Error, Result};
+use crate::forge::{FailedJob, ForgeReading, ForgeThread};
 use crate::language::tr;
 
 mod rows;
@@ -27,7 +30,7 @@ mod schema;
 pub(crate) mod tests;
 
 pub use rows::to_agent_view;
-use rows::{to_agent, to_message, to_repo, to_session, to_step};
+use rows::{to_agent, to_merge_request, to_message, to_repo, to_session, to_step};
 use schema::{SCHEMA, migrate};
 
 /// A step of an agent's workflow, with what the daemon keeps besides the public view.
@@ -44,6 +47,8 @@ pub struct StepRecord {
     pub ended_at: Option<String>,
     pub wait_ms: i64,
     pub usage: Option<StepUsage>,
+    /// Tools the step's session and its subagents called, read with the usage.
+    pub tool_calls: Option<u32>,
     /// Fields handed to `complete_step`: the step's section of the agent's file.
     pub output: Option<StepOutput>,
     /// Session the step last ran in.
@@ -62,6 +67,42 @@ pub struct ExtraWorkspace {
     pub worktree_path: String,
     pub branch: String,
     pub base_branch: String,
+}
+
+/// A merge request of an agent: its link, what its forge last said, and the threads the agent answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeRequestRecord {
+    pub url: String,
+    pub title: Option<String>,
+    pub state: Option<MergeRequestState>,
+    pub pipeline: Option<PipelineState>,
+    pub head_sha: Option<String>,
+    /// The threads still open at the last reading.
+    pub threads: Vec<ForgeThread>,
+    pub failed_jobs: Vec<FailedJob>,
+    /// For each thread the agent answered, its last answer.
+    pub answers: BTreeMap<String, ThreadAnswer>,
+    pub checked_at: Option<String>,
+    pub read_error: Option<String>,
+}
+
+impl MergeRequestRecord {
+    /// Open threads waiting for an answer: never answered, or someone wrote after the answer.
+    pub fn pending_threads(&self) -> impl Iterator<Item = &ForgeThread> {
+        self.threads.iter().filter(|thread| {
+            self.answers
+                .get(&thread.id)
+                .is_none_or(|answer| answer.note_id != thread.last_note_id)
+        })
+    }
+}
+
+/// The agent's answer in a thread: the comment it posted, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadAnswer {
+    pub note_id: String,
+    pub answered_at: String,
 }
 
 /// What goes with the text of a chat message.
@@ -93,7 +134,7 @@ pub struct AgentRecord {
     /// Milliseconds spent waiting for the master during the current step, excluded from thresholds.
     pub step_wait_ms: i64,
     pub waiting_since: Option<String>,
-    pub mr_url: Option<String>,
+    pub merge_requests: Vec<MergeRequestRecord>,
     pub live_session_id: Option<String>,
     pub approval_requested: bool,
     pub threshold_alerted: bool,
@@ -104,6 +145,7 @@ pub struct AgentRecord {
     pub owns_worktree: bool,
     /// ISO date the agent left the board, none while it is on it.
     pub archived_at: Option<String>,
+    pub feature: Option<FeatureView>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -111,6 +153,11 @@ pub struct AgentRecord {
 impl AgentRecord {
     pub fn current_step(&self) -> Option<&StepRecord> {
         self.steps.iter().find(|step| step.state == StepState::Current)
+    }
+
+    /// Its workflow over, its session reopened for a task or a question: it works without a step.
+    pub fn is_reopened(&self) -> bool {
+        self.status != AgentStatus::Done && self.current_step().is_none()
     }
 
     pub fn upcoming_steps(&self) -> impl Iterator<Item = &StepRecord> {
@@ -137,13 +184,13 @@ pub struct AgentPatch {
     pub step_started_at: Option<String>,
     pub step_wait_ms: Option<i64>,
     pub waiting_since: Option<Option<String>>,
-    pub mr_url: Option<Option<String>>,
     pub live_session_id: Option<Option<String>>,
     pub approval_requested: Option<bool>,
     pub threshold_alerted: Option<bool>,
     pub stop_blocks: Option<u32>,
     pub owns_worktree: Option<bool>,
     pub archived_at: Option<Option<String>>,
+    pub feature_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +210,7 @@ pub struct StepPatch {
     pub ended_at: Option<Option<String>>,
     pub wait_ms: Option<i64>,
     pub usage: Option<Option<StepUsage>>,
+    pub tool_calls: Option<Option<u32>>,
     pub output: Option<Option<StepOutput>>,
     pub session_id: Option<Option<String>>,
     pub head_sha: Option<Option<String>>,
@@ -207,6 +255,7 @@ pub struct NewAgent {
     pub note: Option<String>,
     pub owns_worktree: bool,
     pub mr_url: Option<String>,
+    pub feature_id: Option<String>,
     /// The whole workflow; exactly one step is `current`.
     pub steps: Vec<NewStep>,
 }
@@ -229,9 +278,9 @@ pub struct RepoRecord {
     pub base_branch: Option<String>,
 }
 
-/// Agents with the name of their project, null when the repository is not a declared project.
-const SELECT_AGENTS: &str =
-    "SELECT agents.*, repos.name AS repo_name FROM agents LEFT JOIN repos ON repos.path = agents.repo_path";
+/// Agents with the name of their project, null when the repository is not a declared project, and their feature.
+const SELECT_AGENTS: &str = "SELECT agents.*, repos.name AS repo_name, features.title AS feature_title, features.epic_ref AS feature_epic_ref
+     FROM agents LEFT JOIN repos ON repos.path = agents.repo_path LEFT JOIN features ON features.id = agents.feature_id";
 
 const DEFAULT_MESSAGE_LIMIT: usize = 200;
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -273,6 +322,12 @@ fn steps_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<StepRecord>
         .collect()
 }
 
+fn merge_requests_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<MergeRequestRecord>> {
+    db.prepare("SELECT * FROM merge_requests WHERE agent_id = ? ORDER BY created_at, rowid")?
+        .query_map([agent_id], to_merge_request)?
+        .collect()
+}
+
 fn workspaces_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<ExtraWorkspace>> {
     db.prepare("SELECT * FROM agent_workspaces WHERE agent_id = ? ORDER BY created_at, rowid")?
         .query_map([agent_id], |row| {
@@ -287,11 +342,35 @@ fn workspaces_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<ExtraW
         .collect()
 }
 
+/// A row this version cannot read, such as one a newer version wrote, is left out and logged:
+/// failing the whole list would take the board down with it.
+fn skip_unreadable<T>(row: rusqlite::Result<T>, kind: &str, id: &str) -> rusqlite::Result<Option<T>> {
+    match row {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            error @ (rusqlite::Error::InvalidColumnName(_)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)),
+        ) => {
+            tracing::warn!(
+                "{}",
+                tr!(
+                    "{kind} {id} illisible, laissé de côté : {error}",
+                    "{kind} {id} unreadable, left out: {error}"
+                )
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn agent_of(db: &Connection, id: &str) -> rusqlite::Result<Option<AgentRecord>> {
     let steps = steps_of(db, id)?;
     let workspaces = workspaces_of(db, id)?;
+    let merge_requests = merge_requests_of(db, id)?;
     db.query_row(&format!("{SELECT_AGENTS} WHERE agents.id = ?"), [id], |row| {
-        to_agent(row, steps, workspaces)
+        to_agent(row, steps, workspaces, merge_requests)
     })
     .optional()
 }
@@ -355,7 +434,7 @@ impl Store {
             // The agent and its steps go together: an agent without steps is one nobody can move.
             let transaction = db.unchecked_transaction()?;
             db.execute(
-                "INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, base_branch, step_id, status, step_started_at, note, owns_worktree, mr_url, created_at, updated_at)
+                "INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, base_branch, step_id, status, step_started_at, note, owns_worktree, feature_id, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?)",
                 params![
                     id,
@@ -369,15 +448,47 @@ impl Store {
                     stamp,
                     input.note,
                     input.owns_worktree,
-                    input.mr_url,
+                    input.feature_id,
                     stamp,
                     stamp
                 ],
             )?;
             insert_steps(&db, &id, &input.steps, 0, &stamp)?;
+            if let Some(url) = &input.mr_url {
+                db.execute(
+                    "INSERT INTO merge_requests (agent_id, url, created_at) VALUES (?, ?, ?)",
+                    params![id, url, stamp],
+                )?;
+            }
             transaction.commit()?;
         }
         self.require_agent(&id)
+    }
+
+    pub fn create_feature(&self, title: &str, epic_ref: Option<&str>) -> Result<FeatureView> {
+        let feature = FeatureView {
+            id: new_id(),
+            title: title.to_owned(),
+            epic_ref: epic_ref.map(str::to_owned),
+        };
+        self.db().execute(
+            "INSERT INTO features (id, title, epic_ref, created_at) VALUES (?, ?, ?, ?)",
+            params![feature.id, feature.title, feature.epic_ref, self.stamp()],
+        )?;
+        Ok(feature)
+    }
+
+    pub fn get_feature(&self, id: &str) -> Result<Option<FeatureView>> {
+        Ok(self
+            .db()
+            .query_row("SELECT id, title, epic_ref FROM features WHERE id = ?", [id], |row| {
+                Ok(FeatureView {
+                    id: row.get("id")?,
+                    title: row.get("title")?,
+                    epic_ref: row.get("epic_ref")?,
+                })
+            })
+            .optional()?)
     }
 
     pub fn add_workspace(&self, agent_id: &str, workspace: &ExtraWorkspace) -> Result<()> {
@@ -393,6 +504,78 @@ impl Store {
                 workspace.base_branch,
                 self.stamp()
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Records the merge requests of an agent it does not know yet; returns the new ones, in order.
+    pub fn add_merge_requests(&self, agent_id: &str, urls: &[String]) -> Result<Vec<String>> {
+        let stamp = self.stamp();
+        let db = self.db();
+        let mut added = Vec::new();
+        for url in urls {
+            let inserted = db.execute(
+                "INSERT OR IGNORE INTO merge_requests (agent_id, url, created_at) VALUES (?, ?, ?)",
+                params![agent_id, url, stamp],
+            )?;
+            if inserted > 0 {
+                added.push(url.clone());
+            }
+        }
+        Ok(added)
+    }
+
+    /// Keeps what the forge said of a merge request, or why it could not be read: then what it
+    /// said before stays, the error beside it.
+    pub fn save_reading(
+        &self,
+        agent_id: &str,
+        url: &str,
+        reading: &std::result::Result<ForgeReading, String>,
+    ) -> Result<()> {
+        let stamp = self.stamp();
+        let db = self.db();
+        match reading {
+            Ok(reading) => db.execute(
+                "UPDATE merge_requests SET title = ?, state = ?, pipeline = ?, head_sha = ?, threads = ?, failed_jobs = ?,
+                   checked_at = ?, read_error = NULL WHERE agent_id = ? AND url = ?",
+                params![
+                    reading.title,
+                    reading.state.as_str(),
+                    reading.pipeline.as_str(),
+                    reading.head_sha,
+                    serde_json::to_string(&reading.threads)?,
+                    serde_json::to_string(&reading.failed_jobs)?,
+                    stamp,
+                    agent_id,
+                    url
+                ],
+            )?,
+            Err(error) => db.execute(
+                "UPDATE merge_requests SET checked_at = ?, read_error = ? WHERE agent_id = ? AND url = ?",
+                params![stamp, error, agent_id, url],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Remembers that the agent answered a thread with the comment `note_id`, now.
+    pub fn record_answer(&self, agent_id: &str, url: &str, thread_id: &str, note_id: &str) -> Result<()> {
+        let answer = ThreadAnswer {
+            note_id: note_id.to_owned(),
+            answered_at: self.stamp(),
+        };
+        let db = self.db();
+        let answers: String = db.query_row(
+            "SELECT answers FROM merge_requests WHERE agent_id = ? AND url = ?",
+            params![agent_id, url],
+            |row| row.get(0),
+        )?;
+        let mut answers: BTreeMap<String, ThreadAnswer> = serde_json::from_str(&answers).unwrap_or_default();
+        answers.insert(thread_id.to_owned(), answer);
+        db.execute(
+            "UPDATE merge_requests SET answers = ? WHERE agent_id = ? AND url = ?",
+            params![serde_json::to_string(&answers)?, agent_id, url],
         )?;
         Ok(())
     }
@@ -422,7 +605,9 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let mut agents = Vec::with_capacity(ids.len());
         for id in ids {
-            agents.extend(agent_of(&db, &id)?);
+            if let Some(agent) = skip_unreadable(agent_of(&db, &id), "agent", &id)? {
+                agents.extend(agent);
+            }
         }
         Ok(agents)
     }
@@ -462,9 +647,6 @@ impl Store {
         if let Some(value) = patch.waiting_since {
             set("waiting_since = ?", text(value));
         }
-        if let Some(value) = patch.mr_url {
-            set("mr_url = ?", text(value));
-        }
         if let Some(value) = patch.live_session_id {
             set("live_session_id = ?", text(value));
         }
@@ -482,6 +664,9 @@ impl Store {
         }
         if let Some(value) = patch.archived_at {
             set("archived_at = ?", text(value));
+        }
+        if let Some(value) = patch.feature_id {
+            set("feature_id = ?", text(value));
         }
         set("updated_at = ?", Value::Text(self.stamp()));
         values.push(Value::Text(id.to_owned()));
@@ -522,6 +707,12 @@ impl Store {
         }
         if let Some(value) = patch.head_sha {
             set("head_sha = ?", text(value));
+        }
+        if let Some(value) = patch.tool_calls {
+            set(
+                "tool_calls = ?",
+                value.map_or(Value::Null, |tool_calls| Value::Integer(tool_calls.into())),
+            );
         }
         if let Some(value) = patch.findings {
             set(
@@ -736,9 +927,15 @@ impl Store {
                 "SELECT * FROM (SELECT *, rowid AS seq FROM messages WHERE created_at > ? ORDER BY created_at DESC, rowid DESC LIMIT ?)
                  ORDER BY created_at, seq",
             )?
-            .query_map(params![after.unwrap_or(""), DEFAULT_MESSAGE_LIMIT], to_message)?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(messages)
+            .query_map(params![after.unwrap_or(""), DEFAULT_MESSAGE_LIMIT], |row| {
+                Ok((row.get::<_, String>("id")?, to_message(row)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut readable = Vec::with_capacity(messages.len());
+        for (id, message) in messages {
+            readable.extend(skip_unreadable(message, "message", &id)?);
+        }
+        Ok(readable)
     }
 
     pub fn add_broadcast(&self, text: &str) -> Result<String> {
@@ -762,6 +959,8 @@ impl Store {
             )?
             .query_map(params![agent.created_at, agent_id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        // All delivered or none: a broadcast marked delivered but never handed over would be lost.
+        let transaction = db.unchecked_transaction()?;
         let mut texts = Vec::with_capacity(pending.len());
         for (broadcast_id, text) in pending {
             db.execute(
@@ -770,6 +969,7 @@ impl Store {
             )?;
             texts.push(text);
         }
+        transaction.commit()?;
         Ok(texts)
     }
 
@@ -806,8 +1006,14 @@ impl Store {
             .collect();
         {
             let db = self.db();
-            // A project renamed in place: the old name only goes if the new one is recorded.
+            // A project renamed in place keeps its memory and setup: its row takes the new name,
+            // unless that name is already another row's, which then wins.
             let transaction = db.unchecked_transaction()?;
+            db.execute(
+                "UPDATE repos SET name = ?2 WHERE path = ?1 AND name <> ?2
+                 AND NOT EXISTS (SELECT 1 FROM repos WHERE name = ?2)",
+                params![repo.path, repo.name],
+            )?;
             db.execute(
                 "DELETE FROM repos WHERE path = ? AND name <> ?",
                 params![repo.path, repo.name],

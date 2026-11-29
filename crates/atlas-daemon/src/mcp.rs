@@ -37,8 +37,13 @@ static ORCHESTRATOR_TOOLS: LazyLock<Value> =
 
 #[derive(Clone)]
 pub enum McpServer {
-    /// The workflow tools of one agent, bound to it by the URL.
-    Agent { service: AgentService, agent_id: String },
+    /// The workflow tools of one agent, bound to it by the URL, as one of its sessions calls them.
+    Agent {
+        service: AgentService,
+        agent_id: String,
+        /// The session that calls, when it says: one Atlas closed is not the agent any more.
+        session_id: Option<String>,
+    },
     /// Everything the orchestrator may do to the factory.
     Orchestrator { service: AgentService, store: Store },
 }
@@ -88,8 +93,13 @@ pub fn describe_agent_line(agent: &AgentRecord, is_session_open: bool) -> String
         .filter(|reason| !reason.is_empty())
         .map(|reason| format!(" ({reason})"))
         .unwrap_or_default();
+    let feature = agent
+        .feature
+        .as_ref()
+        .map(|feature| format!(" | feature {} (featureId {})", feature.title, feature.id))
+        .unwrap_or_default();
     format!(
-        "{} | {} | project {} | {}{reason} | session {} | {} | agentId {}",
+        "{} | {} | project {}{feature} | {}{reason} | session {} | {} | agentId {}",
         agent.ticket_ref,
         agent.title,
         agent.repo_name,
@@ -131,6 +141,13 @@ struct Reason {
     reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyToThread {
+    thread_id: String,
+    body: String,
+}
+
 async fn call_agent_tool(service: &AgentService, agent_id: &str, tool: &str, input: Value) -> Result<String> {
     match tool {
         "next_step" => service.next_step_when_ready(agent_id).await,
@@ -170,6 +187,12 @@ async fn call_agent_tool(service: &AgentService, agent_id: &str, tool: &str, inp
             let input: Reason = arguments(tool, input)?;
             required("reason", &input.reason)?;
             service.block(agent_id, &input.reason)
+        }
+        "reply_to_thread" => {
+            let input: ReplyToThread = arguments(tool, input)?;
+            required("threadId", &input.thread_id)?;
+            required("body", &input.body)?;
+            service.reply_to_thread(agent_id, &input.thread_id, &input.body).await
         }
         _ => Err(Error::refusal(format!("MCP error -32602: Tool {tool} not found"))),
     }
@@ -268,6 +291,20 @@ struct ProposeCatalogueChange {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateFeature {
+    title: String,
+    epic_ref: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentFeature {
+    agent_id: String,
+    feature_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Broadcast {
     text: String,
 }
@@ -342,9 +379,24 @@ async fn call_orchestrator_tool(service: &AgentService, store: &Store, tool: &st
             let agent = service.launch(input).await?;
             Ok(format!("Launched. {}", describe_agent_line(&agent, true)))
         }
+        "create_feature" => {
+            let input: CreateFeature = arguments(tool, input)?;
+            let feature = service.create_feature(&input.title, input.epic_ref.as_deref())?;
+            Ok(format!("Feature created. featureId {}", feature.id))
+        }
+        "set_agent_feature" => {
+            let input: SetAgentFeature = arguments(tool, input)?;
+            require_agent(store, &input.agent_id)?;
+            let feature_id = input.feature_id.as_deref().filter(|feature_id| !feature_id.is_empty());
+            Ok(format!(
+                "Feature changed. {}",
+                line(&service.set_feature(&input.agent_id, feature_id)?)
+            ))
+        }
         "approve_step" => {
             let input: ApproveStep = arguments(tool, input)?;
             required("reason", &input.reason)?;
+            require_agent(store, &input.agent_id)?;
             let agent = if input.approved {
                 service.approve_step(&input.agent_id, &input.reason, input.steps.as_deref())?
             } else {
@@ -355,6 +407,7 @@ async fn call_orchestrator_tool(service: &AgentService, store: &Store, tool: &st
         "set_workflow" => {
             let input: ChangeWorkflow = arguments(tool, input)?;
             required("reason", &input.reason)?;
+            require_agent(store, &input.agent_id)?;
             Ok(format!(
                 "Workflow changed. {}",
                 line(&service.set_workflow(&input.agent_id, &input.steps, &input.reason)?)
@@ -462,7 +515,21 @@ impl McpServer {
 
     async fn call_tool(&self, tool: &str, input: Value) -> Result<String> {
         match self {
-            Self::Agent { service, agent_id } => call_agent_tool(service, agent_id, tool, input).await,
+            Self::Agent {
+                service,
+                agent_id,
+                session_id,
+            } => {
+                // A session closing while the next one starts would otherwise take its step too.
+                if let Some(session_id) = session_id
+                    && !service.is_live_session(agent_id, session_id)?
+                {
+                    return Err(Error::refusal(
+                        "Atlas closed this session and the work goes on in another one: stop here and do nothing more.",
+                    ));
+                }
+                call_agent_tool(service, agent_id, tool, input).await
+            }
             Self::Orchestrator { service, store } => call_orchestrator_tool(service, store, tool, input).await,
         }
     }
@@ -545,7 +612,7 @@ mod tests {
 
     #[test]
     fn ships_every_tool_with_a_description_and_an_object_schema() {
-        for (tools, count) in [(&*AGENT_TOOLS, 7), (&*ORCHESTRATOR_TOOLS, 21)] {
+        for (tools, count) in [(&*AGENT_TOOLS, 8), (&*ORCHESTRATOR_TOOLS, 23)] {
             let tools = tools.as_array().expect("array");
             assert_eq!(tools.len(), count);
             for tool in tools {
@@ -581,6 +648,7 @@ mod tests {
         let for_agent = McpServer::Agent {
             service: env.service.clone(),
             agent_id: agent.id,
+            session_id: None,
         };
         let for_orchestrator = McpServer::Orchestrator {
             service: env.service.clone(),

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::process_tree::{TreeKiller, in_own_group};
+
 /// An install that has not finished by then is stuck, not slow.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
@@ -37,7 +39,8 @@ async fn run_setup_within(command: &str, cwd: &str, log_path: &str, timeout: Dur
         return NEVER_STARTED;
     };
     let (shell, run_flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
-    let spawned = Command::new(shell)
+    let mut setup = Command::new(shell);
+    let spawned = in_own_group(&mut setup)
         .args([run_flag, command])
         .current_dir(cwd)
         .env("CI", "1")
@@ -49,14 +52,16 @@ async fn run_setup_within(command: &str, cwd: &str, log_path: &str, timeout: Dur
     let Ok(mut child) = spawned else {
         return NEVER_STARTED;
     };
+    // The shell alone would die on timeout, and the install it started would go on.
+    let mut killer = TreeKiller::new(child.id());
     match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => SetupResult {
-            exit_code: status.code(),
-        },
-        _ => {
-            let _ = child.kill().await;
-            NEVER_STARTED
+        Ok(Ok(status)) => {
+            killer.disarm();
+            SetupResult {
+                exit_code: status.code(),
+            }
         }
+        _ => NEVER_STARTED,
     }
 }
 
@@ -81,9 +86,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gives_up_on_an_install_that_is_stuck() {
-        let (result, _) = run("sleep 30", Duration::from_millis(100)).await;
+    async fn gives_up_on_an_install_that_is_stuck_with_all_it_started() {
+        let (result, log) = run("sleep 30 & echo $!; wait", Duration::from_millis(300)).await;
         assert_eq!(result, SetupResult { exit_code: None });
+        let pid = log.trim();
+        let is_alive = std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill -0")
+            .success();
+        assert!(!is_alive, "sleep {pid} outlived the install");
     }
 
     #[tokio::test]

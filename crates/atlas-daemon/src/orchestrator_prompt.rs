@@ -14,8 +14,14 @@ const RULES: &str = include_str!("../assets/orchestrator-rules.txt");
 
 /// One line per brick: what the orchestrator needs to choose it, never its instructions.
 pub fn describe_brick(brick: &Brick) -> String {
-    let mut facts = vec![brick.model.clone()];
-    if !brick.requires.is_empty() {
+    let mut facts = vec![if brick.watch.is_some() {
+        "run by the daemon".to_owned()
+    } else {
+        brick.model.clone()
+    }];
+    if !brick.follows.is_empty() {
+        facts.push(format!("added by the daemon after {}", brick.follows.join(" or ")));
+    } else if !brick.requires.is_empty() {
         facts.push(format!("after {}", brick.requires.join(" or ")));
     }
     match brick.approval {

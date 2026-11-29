@@ -5,7 +5,7 @@
 //! Claude Code sessions.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +15,8 @@ use tokio::sync::mpsc;
 use crate::catalogue::{Catalogue, LiveCatalogue};
 use crate::clock::tests::TestClock;
 use crate::config::{AtlasConfig, parse_config};
-use crate::contract::{ChatMessage, CreateAgentInput};
+use crate::contract::{ChatMessage, CreateAgentInput, MergeRequestState, PipelineState};
+use crate::forge::{ForgeClient, ForgeFuture, ForgeReading, ForgeThread, MergeRequestRef, parse_merge_request_url};
 use crate::notifier::Notifier;
 use crate::service::{AgentService, CompleteStepInput, FieldValue, ServiceDeps, Wakeup};
 use crate::store::{AgentRecord, Store};
@@ -155,6 +156,86 @@ impl Notifier for RecordingNotifier {
     }
 }
 
+/// A forge whose merge requests a test sets, recording the answers the agents post.
+#[derive(Default)]
+pub(crate) struct FakeForge {
+    readings: Mutex<std::collections::HashMap<String, Result<ForgeReading, String>>>,
+    replies: Mutex<Vec<(String, String, String)>>,
+    reads: AtomicUsize,
+}
+
+impl FakeForge {
+    fn key(merge_request: &MergeRequestRef) -> String {
+        format!(
+            "{}/{}#{}",
+            merge_request.host, merge_request.project, merge_request.number
+        )
+    }
+
+    /// What the forge says of the merge request at `url` from now on.
+    pub(crate) fn set(&self, url: &str, reading: Result<ForgeReading, String>) {
+        let reference = parse_merge_request_url(url).expect("merge request link");
+        self.readings
+            .lock()
+            .expect("readings")
+            .insert(Self::key(&reference), reading);
+    }
+
+    /// Each answer posted: the thread, its body and the id the forge gave it.
+    pub(crate) fn replies(&self) -> Vec<(String, String, String)> {
+        self.replies.lock().expect("replies").clone()
+    }
+
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl ForgeClient for FakeForge {
+    fn read(&self, merge_request: MergeRequestRef) -> ForgeFuture<ForgeReading> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let reading = self
+            .readings
+            .lock()
+            .expect("readings")
+            .get(&Self::key(&merge_request))
+            .cloned()
+            .unwrap_or_else(|| Err("unknown merge request".to_owned()));
+        Box::pin(async move { reading })
+    }
+    fn reply(&self, _merge_request: MergeRequestRef, thread_id: String, body: String) -> ForgeFuture<String> {
+        let mut replies = self.replies.lock().expect("replies");
+        let note_id = format!("answer-{}", replies.len() + 1);
+        replies.push((thread_id, body, note_id.clone()));
+        Box::pin(async move { Ok(note_id) })
+    }
+}
+
+/// An open merge request with a green pipeline and no thread: a test changes what it is about.
+pub(crate) fn reading() -> ForgeReading {
+    ForgeReading {
+        title: "feat: relances".to_owned(),
+        state: MergeRequestState::Open,
+        head_sha: "abc123".to_owned(),
+        pipeline: PipelineState::Success,
+        failed_jobs: Vec::new(),
+        threads: Vec::new(),
+    }
+}
+
+pub(crate) fn thread(id: &str, last_note_id: &str) -> ForgeThread {
+    ForgeThread {
+        id: id.to_owned(),
+        url: format!("https://gitlab.com/team/shop/-/merge_requests/7#note_{id}"),
+        author: "reviewer".to_owned(),
+        excerpt: format!("Remarque {id}"),
+        path: Some("src/lib.rs".to_owned()),
+        line: Some(12),
+        last_note_id: last_note_id.to_owned(),
+        last_note_at: "2026-01-01T10:00:00.000Z".to_owned(),
+    }
+}
+
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .arg("-C")
@@ -190,6 +271,7 @@ pub(crate) struct Env {
     pub(crate) service: AgentService,
     pub(crate) terminals: Arc<FakeTerminals>,
     pub(crate) notifier: RecordingNotifier,
+    pub(crate) forge: Arc<FakeForge>,
     pub(crate) config: AtlasConfig,
 }
 
@@ -209,6 +291,7 @@ impl Env {
         let store = Store::in_memory(clock.clock()).expect("store");
         let terminals = Arc::new(FakeTerminals::default());
         let notifier = RecordingNotifier::default();
+        let forge = Arc::new(FakeForge::default());
         let config = parse_config(CONFIG, "config.yml").expect("config");
         let service = AgentService::new(ServiceDeps {
             store: store.clone(),
@@ -220,6 +303,7 @@ impl Env {
             hook_executable: HOOK_EXECUTABLE.to_owned(),
             launcher: Box::new(FakeLauncher(Arc::clone(&terminals))),
             notifier: Box::new(notifier.clone()),
+            forge: Arc::clone(&forge) as Arc<dyn ForgeClient>,
             claude_dir: claude_dir.clone(),
             claude_state_path: base.join("claude.json"),
             environment: vec![
@@ -239,6 +323,7 @@ impl Env {
             service,
             terminals,
             notifier,
+            forge,
             config,
         }
     }

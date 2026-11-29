@@ -21,10 +21,16 @@ interface BoardRowProps {
 /** One agent's workflow: the steps left to right on wide screens, stacked on small ones, then the agent card when it is not on a step. */
 export function BoardRow({ agent, filter, now, onOpenAgent }: BoardRowProps): ReactElement {
   const isDimmed = !matchesFilter(agent, filter);
+  // Without a title of its own, the daemon falls back on the reference: saying it twice tells nothing.
+  const hasTitle = agent.title !== agent.ticketRef;
+  const name = hasTitle ? `${agent.ticketRef}: ${agent.title}` : agent.ticketRef;
   return (
-    <section aria-label={`${agent.ticketRef}, ${agent.repoName}`} className="flex flex-col gap-2">
-      <h2 className="m-0 flex h-6 items-center gap-2 px-0.5 text-sm font-semibold">
-        <span className="font-mono text-xs">{agent.ticketRef}</span>
+    <section aria-label={`${name}, ${agent.repoName}`} className="flex flex-col gap-2">
+      <h2 className="m-0 flex h-6 min-w-0 items-center gap-2 px-0.5 text-sm font-semibold">
+        <span className="flex min-w-0 items-baseline">
+          <span className="flex-none font-mono text-xs">{agent.ticketRef}</span>
+          {hasTitle && <span className="truncate">: {agent.title}</span>}
+        </span>
         {[agent.repoName, ...agent.extraRepos].map((repoName) => (
           <span key={repoName} className="truncate rounded-[5px] bg-secondary px-1.5 py-px text-[11px] font-normal leading-4 text-subtle">
             {repoName}

@@ -19,7 +19,8 @@ use crate::clock::iso;
 use crate::contract::{AgentStatus, MessageAction, TERMINAL_SCROLLBACK_LINES};
 use crate::error::{Error, Result, refuse};
 use crate::language::tr;
-use crate::prompts::{NEW_STEP_PROMPT, RESUME_PROMPT, command_prompt, launch_prompt};
+use crate::prompts::{NEW_STEP_PROMPT, PENDING_MESSAGE_PROMPT, RESUME_PROMPT, command_prompt, launch_prompt};
+use crate::server::agent_token;
 use crate::store::{AgentPatch, AgentRecord, NewSession, StepPatch, StepRecord};
 use crate::terminal::{INITIAL_SIZE, MAX_SIZE, SpawnRequest, Utf8Chunks};
 use crate::workflow::withheld_tools;
@@ -67,6 +68,16 @@ impl AgentService {
         let agent = self.store().require_agent(agent_id)?;
         let step = self.require_current(&agent)?;
         let brick = &self.brick(&step.brick_id)?;
+        // The daemon runs the step itself: the reading of the merge requests moves it on.
+        if brick.watch.is_some() {
+            return self.update(
+                agent_id,
+                AgentPatch {
+                    status_reason: Some(Some(tr!("lit les MRs", "reading the MRs"))),
+                    ..AgentPatch::default()
+                },
+            );
+        }
         let own = match &step.session_id {
             Some(session_id) if !is_fresh => self.store().get_session(session_id)?,
             _ => None,
@@ -108,15 +119,16 @@ impl AgentService {
     }
 
     /// The MCP config and hook settings of the agent's sessions, written under `~/.atlas/agents/<id>`.
-    fn write_session_files(&self, agent: &AgentRecord) -> Result<(String, String)> {
+    /// The session in the address lets Atlas tell its calls from those of the next session.
+    fn write_session_files(&self, agent: &AgentRecord, session_id: &str) -> Result<(String, String)> {
         let dir = self.agent_dir(&agent.id)?;
         let mcp_config = dir.join("mcp.json");
         let settings = dir.join("settings.json");
         let deps = &self.0.deps;
         write_atlas_mcp_config(
             &mcp_config,
-            &format!("{}/mcp/agent/{}", deps.daemon_url, agent.id),
-            &deps.token,
+            &format!("{}/mcp/agent/{}?session={session_id}", deps.daemon_url, agent.id),
+            &agent_token(&deps.token, &agent.id),
         )?;
         write_agent_settings(&settings, &deps.hook_executable)?;
         Ok((
@@ -142,7 +154,7 @@ impl AgentService {
         }
         let deps = &self.0.deps;
         let session_id = resume_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-        let (mcp_config, settings) = self.write_session_files(agent)?;
+        let (mcp_config, settings) = self.write_session_files(agent, &session_id)?;
         let mut args: Vec<String> = match &resume_id {
             Some(resume_id) => vec!["--resume".to_owned(), resume_id.clone()],
             None => vec!["--session-id".to_owned(), session_id.clone()],
@@ -182,11 +194,12 @@ impl AgentService {
         args.extend(deps.config.agent_args.iter().cloned());
         // --add-dir is variadic: without the separator it swallows the prompt.
         args.extend(["--".to_owned(), prompt.clone()]);
+        let session_token = agent_token(&deps.token, &agent.id);
         let env = claude_env(
             &deps.environment,
             &[
                 ("ATLAS_URL", &deps.daemon_url),
-                ("ATLAS_TOKEN", &deps.token),
+                ("ATLAS_TOKEN", &session_token),
                 ("ATLAS_AGENT_ID", &agent.id),
                 ("ATLAS_SESSION_ID", &session_id),
             ],
@@ -231,11 +244,30 @@ impl AgentService {
                 mirror: TerminalMirror::new(INITIAL_SIZE, TERMINAL_SCROLLBACK_LINES),
                 decoder: Utf8Chunks::default(),
                 is_idle_reported: false,
+                pending_messages: Vec::new(),
             }),
         });
-        self.live_sessions().insert(agent.id.clone(), live);
+        self.live_sessions().insert(agent.id.clone(), Arc::clone(&live));
+        let recorded = self.record_session(agent, step, brick, &session_id, resume_id.as_deref());
+        if recorded.is_err() {
+            // A session the registry does not know of would run unseen: it goes with the failure.
+            self.live_sessions().remove(&agent.id);
+            live.process.kill();
+        }
+        recorded
+    }
 
-        let is_known = match &resume_id {
+    /// Records in the registry the session `start_session` just opened.
+    fn record_session(
+        &self,
+        agent: &AgentRecord,
+        step: &StepRecord,
+        brick: &Brick,
+        session_id: &str,
+        resume_id: Option<&str>,
+    ) -> Result<AgentRecord> {
+        let session_id = session_id.to_owned();
+        let is_known = match resume_id {
             Some(resume_id) => self.store().get_session(resume_id)?.is_some(),
             None => false,
         };
@@ -326,7 +358,9 @@ impl AgentService {
                 },
             )?;
         }
-        if agent.status == AgentStatus::Working {
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+        } else if agent.status == AgentStatus::Working {
             self.send_wakeup(Wakeup::Anomaly(Anomaly::SessionDied {
                 agent_id: agent_id.to_owned(),
                 exit_code: code,
@@ -340,7 +374,14 @@ impl AgentService {
         let Some(live) = self.live_sessions().remove(agent_id) else {
             return Ok(());
         };
-        self.store().end_session(&live.session_id, outcome)?;
+        let session_id = live.session_id.clone();
+        // Ended before the registry is written: a failed write must not leave a process nothing tracks.
+        if delay.is_zero() {
+            live.process.kill();
+        } else {
+            self.after(delay, move |_| live.process.kill());
+        }
+        self.store().end_session(&session_id, outcome)?;
         self.update(
             agent_id,
             AgentPatch {
@@ -348,11 +389,6 @@ impl AgentService {
                 ..AgentPatch::default()
             },
         )?;
-        if delay.is_zero() {
-            live.process.kill();
-        } else {
-            self.after(delay, move |_| live.process.kill());
-        }
         Ok(())
     }
 
@@ -401,6 +437,12 @@ impl AgentService {
         }
     }
 
+    /// Whether `session_id` is the session the agent works in now, not one Atlas closed.
+    pub fn is_live_session(&self, agent_id: &str, session_id: &str) -> Result<bool> {
+        let agent = self.store().require_agent(agent_id)?;
+        Ok(agent.live_session_id.as_deref() == Some(session_id) && self.has_live_session(agent_id))
+    }
+
     pub fn has_live_session(&self, agent_id: &str) -> bool {
         self.live_sessions().contains_key(agent_id)
     }
@@ -420,12 +462,19 @@ impl AgentService {
     }
 
     /// Types a message into the agent's session, as the master would: it is queued if the agent is
-    /// busy. Without an open session, the session reopens with the message as its prompt.
+    /// busy. Without an open session, the session reopens and gets the message as it starts. An
+    /// agent waiting for an answer or held gets one: it is back to work, as when the master types.
     pub fn send_to_agent(&self, agent_id: &str, text: &str) -> Result<AgentRecord> {
-        let agent = self.store().require_agent(agent_id)?;
+        let mut agent = self.store().require_agent(agent_id)?;
+        if matches!(agent.status, AgentStatus::Waiting | AgentStatus::Blocked) {
+            agent = self.update(agent_id, self.back_to_work_patch(&agent))?;
+        }
         let Some(live) = self.live(agent_id) else {
             return self.resume(agent_id, Some(text.to_owned()));
         };
+        if agent.status == AgentStatus::Done {
+            agent = self.update(agent_id, Self::working_patch())?;
+        }
         live.state().atlas_prompts.push(text.to_owned());
         // Pasted, so a line break does not send half the message; Enter goes once the paste is read.
         live.process
@@ -488,8 +537,17 @@ impl AgentService {
         Err(error)
     }
 
-    /// Reopens the agent's session where it stopped.
-    pub fn resume(&self, agent_id: &str, prompt: Option<String>) -> Result<AgentRecord> {
+    /// Reopens the agent's session where it stopped; `message` is handed to it as it starts.
+    pub fn resume(&self, agent_id: &str, message: Option<String>) -> Result<AgentRecord> {
+        let prompt = message.as_ref().map(|_| PENDING_MESSAGE_PROMPT.to_owned());
+        let agent = self.reopen(agent_id, prompt)?;
+        if let (Some(message), Some(live)) = (message, self.live(agent_id)) {
+            live.state().pending_messages.push(message);
+        }
+        Ok(agent)
+    }
+
+    fn reopen(&self, agent_id: &str, prompt: Option<String>) -> Result<AgentRecord> {
         let agent = self.store().require_agent(agent_id)?;
         if self.has_live_session(agent_id) {
             refuse!(
@@ -516,7 +574,12 @@ impl AgentService {
                 );
             };
             let prompt = prompt.unwrap_or_else(|| RESUME_PROMPT.to_owned());
-            return self.start_session(&agent, last, &self.brick(&last.brick_id)?, prompt, Some(session.id));
+            let reopened = self.start_session(&agent, last, &self.brick(&last.brick_id)?, prompt, Some(session.id))?;
+            // Back at work for what it is asked, until its turn ends.
+            if reopened.status == AgentStatus::Done {
+                return self.update(agent_id, Self::working_patch());
+            }
+            return Ok(reopened);
         }
         // A blocked agent whose session is reopened goes back to work: held before a step, or stopped.
         if agent.status == AgentStatus::Blocked {
@@ -540,8 +603,29 @@ impl AgentService {
         self.open_step_session_or_block(agent_id, true, None)
     }
 
+    /// Closes the session at the master's request. An agent at work is shown stopped: nothing
+    /// would move it on, and its exit is no longer reported once Atlas closed the session itself.
     pub fn close(&self, agent_id: &str) -> Result<()> {
-        self.close_session(agent_id, "closed by the master", Duration::ZERO)
+        let agent = self.store().require_agent(agent_id)?;
+        let has_session = self.has_live_session(agent_id);
+        self.close_session(agent_id, "closed by the master", Duration::ZERO)?;
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+        } else if has_session && agent.status == AgentStatus::Working && agent.current_step().is_some() {
+            self.update(
+                agent_id,
+                AgentPatch {
+                    status: Some(AgentStatus::Blocked),
+                    status_reason: Some(Some(tr!(
+                        "session fermée par le maître : rouvrez-la pour qu'il reprenne",
+                        "session closed by the master: reopen it so that it resumes"
+                    ))),
+                    waiting_since: Some(Some(agent.waiting_since.clone().unwrap_or_else(|| iso(self.now())))),
+                    ..AgentPatch::default()
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// After a daemon restart no PTY survives: the sessions the store still believes live are
@@ -552,16 +636,27 @@ impl AgentService {
             if let Some(session_id) = &agent.live_session_id {
                 self.store().end_session(session_id, "daemon restarted")?;
             }
-            let was_working =
-                agent.status == AgentStatus::Working && agent.archived_at.is_none() && agent.current_step().is_some();
-            if agent.live_session_id.is_none() && !was_working {
+            // A step the daemon runs itself needs no session: it goes on after the restart.
+            let is_watching = agent
+                .current_step()
+                .is_some_and(|step| self.brick(&step.brick_id).is_ok_and(|brick| brick.watch.is_some()));
+            let was_working = agent.status == AgentStatus::Working
+                && agent.archived_at.is_none()
+                && agent.current_step().is_some()
+                && !is_watching;
+            let was_reopened = agent.is_reopened() && agent.archived_at.is_none();
+            if agent.live_session_id.is_none() && !was_working && !was_reopened {
                 continue;
             }
             let mut patch = AgentPatch {
                 live_session_id: Some(None),
                 ..AgentPatch::default()
             };
-            if was_working {
+            if was_reopened {
+                patch.status = Some(AgentStatus::Done);
+                patch.status_reason = Some(None);
+                patch.waiting_since = Some(None);
+            } else if was_working {
                 patch.status = Some(AgentStatus::Blocked);
                 patch.status_reason = Some(Some(restart_reason()));
                 patch.waiting_since = Some(Some(iso(self.now())));

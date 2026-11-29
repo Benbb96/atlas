@@ -12,12 +12,12 @@ use tokio::sync::watch;
 use crate::contract::RepoView;
 use crate::error::Result;
 use crate::setup::run_setup;
-use crate::store::MessageExtras;
+use crate::store::{AgentRecord, MessageExtras};
 
 use super::{AgentService, SetupRun};
 
 impl AgentService {
-    pub(super) fn setup_runs(&self, agent_id: &str) -> Vec<SetupRun> {
+    fn all_setup_runs(&self, agent_id: &str) -> Vec<SetupRun> {
         self.0
             .setups
             .lock()
@@ -25,6 +25,22 @@ impl AgentService {
             .get(agent_id)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The installs in the folders the agent works in now: one in a folder it left (work_on_branch)
+    /// is neither waited for nor reported.
+    pub(super) fn setup_runs(&self, agent: &AgentRecord) -> Vec<SetupRun> {
+        let is_present = |folder: &str| {
+            agent.worktree_path == folder
+                || agent
+                    .workspaces
+                    .iter()
+                    .any(|workspace| workspace.worktree_path == folder)
+        };
+        self.all_setup_runs(&agent.id)
+            .into_iter()
+            .filter(|run| is_present(&run.folder))
+            .collect()
     }
 
     /// Installs the project's dependencies in a worktree Atlas just created, in the background: the
@@ -43,7 +59,7 @@ impl AgentService {
             return Ok(None);
         };
         let dir = self.agent_dir(agent_id)?;
-        let run_number = self.setup_runs(agent_id).len() + 1;
+        let run_number = self.all_setup_runs(agent_id).len() + 1;
         let log_path = dir
             .join(format!("setup-{run_number}.log"))
             .to_string_lossy()
@@ -96,8 +112,8 @@ impl AgentService {
     }
 
     /// What a step that builds must know about the installs: failed, or still running past the wait.
-    pub(super) fn setup_notices(&self, agent_id: &str) -> Vec<String> {
-        self.setup_runs(agent_id)
+    pub(super) fn setup_notices(&self, agent: &AgentRecord) -> Vec<String> {
+        self.setup_runs(agent)
             .iter()
             .filter_map(|run| match *run.result.borrow() {
                 None => Some(format!(

@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -30,6 +30,7 @@ use crate::contract::{
     MessageRole, parse_repo_note,
 };
 use crate::error::{Error, Result, refuse};
+use crate::forge::ForgeClient;
 use crate::language::tr;
 use crate::notifier::Notifier;
 use crate::projects::ProjectRegistry;
@@ -39,10 +40,12 @@ use crate::terminal::{TerminalLauncher, TerminalProcess, Utf8Chunks};
 use crate::workflow::require_brick;
 
 mod approvals;
+mod features;
 mod hooks;
 mod installs;
 mod language;
 mod launch;
+mod merge_requests;
 mod sessions;
 mod steps;
 mod supervision;
@@ -98,6 +101,10 @@ pub enum Event {
     Reset,
     /// The factory changed language: the catalogue and every text to come are in the new one.
     Language,
+    /// A brick was added, changed, disabled or enabled again.
+    Catalogue,
+    /// The machine started or stopped being kept awake for the agents.
+    KeepingAwake(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +132,8 @@ pub struct ServiceDeps {
     pub hook_executable: String,
     pub launcher: Box<dyn TerminalLauncher>,
     pub notifier: Box<dyn Notifier>,
+    /// What reads the merge requests of the agents on their forge, and answers their threads.
+    pub forge: Arc<dyn ForgeClient>,
     /// Where Claude Code keeps its transcripts, read for what a step consumed.
     pub claude_dir: PathBuf,
     /// Claude Code's state file, where a repository is marked trusted.
@@ -143,6 +152,8 @@ struct LiveState {
     decoder: Utf8Chunks,
     /// An idle session is reported once, until the agent shows signs of work again.
     is_idle_reported: bool,
+    /// Messages sent while the session was closed, handed over by its start hook.
+    pending_messages: Vec<String>,
 }
 
 struct LiveSession {
@@ -197,6 +208,9 @@ struct Inner {
     wakeups: Mutex<Option<mpsc::UnboundedSender<Wakeup>>>,
     pty_reports: mpsc::UnboundedSender<PtyReport>,
     next_token: AtomicU64,
+    is_keeping_awake: AtomicBool,
+    /// For each agent whose watch sees every pipeline green: the commits it saw them on, and since when.
+    quiet_since: Mutex<HashMap<String, (String, DateTime<Utc>)>>,
 }
 
 pub const DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(1500);
@@ -232,6 +246,8 @@ impl AgentService {
             wakeups: Mutex::new(None),
             pty_reports,
             next_token: AtomicU64::new(1),
+            is_keeping_awake: AtomicBool::new(false),
+            quiet_since: Mutex::new(HashMap::new()),
         }));
         let weak: Weak<Inner> = Arc::downgrade(&service.0);
         tokio::spawn(async move {
@@ -297,6 +313,17 @@ impl AgentService {
         *self.0.wakeups.lock().unwrap_or_else(PoisonError::into_inner) = Some(wakeups);
     }
 
+    /// Whether Atlas keeps the machine from sleeping on idle, for the agents still at work.
+    pub fn is_keeping_awake(&self) -> bool {
+        self.0.is_keeping_awake.load(Ordering::Relaxed)
+    }
+
+    pub fn set_keeping_awake(&self, is_keeping_awake: bool) {
+        if self.0.is_keeping_awake.swap(is_keeping_awake, Ordering::Relaxed) != is_keeping_awake {
+            self.emit(Event::KeepingAwake(is_keeping_awake));
+        }
+    }
+
     pub fn emit(&self, event: Event) {
         // Nobody listening is not an error: the registry holds the state a client reads when it connects.
         let _ = self.0.events.send(event);
@@ -323,6 +350,10 @@ impl AgentService {
         self.0.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn quiet_since(&self) -> MutexGuard<'_, HashMap<String, (String, DateTime<Utc>)>> {
+        self.0.quiet_since.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn live(&self, agent_id: &str) -> Option<Arc<LiveSession>> {
         self.live_sessions().get(agent_id).cloned()
     }
@@ -342,8 +373,9 @@ impl AgentService {
         }
     }
 
+    /// A reopened agent works without a step: what it is asked does not reopen its workflow.
     fn require_not_delivered(&self, agent: &AgentRecord) -> Result<()> {
-        if agent.status == AgentStatus::Done {
+        if agent.status == AgentStatus::Done || agent.current_step().is_none() {
             refuse!("le travail est déjà livré", "the work is already delivered");
         }
         Ok(())
@@ -355,6 +387,28 @@ impl AgentService {
             tokio::time::sleep(delay).await;
             action(service);
         });
+    }
+
+    /// The agent at work again, between two steps or once its workflow is over.
+    fn working_patch() -> AgentPatch {
+        AgentPatch {
+            status: Some(AgentStatus::Working),
+            status_reason: Some(None),
+            ..AgentPatch::default()
+        }
+    }
+
+    /// A reopened agent whose turn or session ended: its work stays delivered.
+    fn delivered_again(&self, agent_id: &str) -> Result<AgentRecord> {
+        self.update(
+            agent_id,
+            AgentPatch {
+                status: Some(AgentStatus::Done),
+                status_reason: Some(None),
+                waiting_since: Some(None),
+                ..AgentPatch::default()
+            },
+        )
     }
 
     fn update(&self, agent_id: &str, patch: AgentPatch) -> Result<AgentRecord> {
@@ -434,6 +488,7 @@ impl AgentService {
     /// A launch, decision or workflow message: the reason, with the agent's steps as they now stand.
     fn post_card(&self, kind: MessageKind, agent: &AgentRecord, reason: &str) -> Result<()> {
         let card = MessageCard {
+            merge_requests: Vec::new(),
             ticket_ref: agent.ticket_ref.clone(),
             steps: agent
                 .steps
@@ -450,6 +505,21 @@ impl AgentService {
             actions: vec![MessageAction::Session],
         };
         self.post_message(reason, Some(&agent.id), extras)?;
+        Ok(())
+    }
+
+    /// The card that follows merge requests of an agent as they go: pipeline, threads, loop.
+    fn post_merge_request_card(&self, agent: &AgentRecord, urls: Vec<String>, text: &str) -> Result<()> {
+        let extras = MessageExtras {
+            kind: Some(MessageKind::MergeRequest),
+            card: Some(MessageCard {
+                ticket_ref: agent.ticket_ref.clone(),
+                steps: Vec::new(),
+                merge_requests: urls,
+            }),
+            actions: vec![MessageAction::Session],
+        };
+        self.post_message(text, Some(&agent.id), extras)?;
         Ok(())
     }
 
@@ -518,11 +588,31 @@ impl AgentService {
             apply_change(&deps.home, &self.catalogue(), &deps.config.default_steps, change)?;
             // Read at once, so the next run of the orchestrator already describes it.
             self.catalogue();
+            self.emit(Event::Catalogue);
         }
         *pending = Some(decision);
         let message = self.store().set_message_actions(message_id, &actions)?;
         self.emit(Event::Message(Box::new(message.clone())));
         Ok(message)
+    }
+
+    /// The master puts a brick out of service, or back in, from the settings: the same checks as
+    /// a change the orchestrator proposes, without the proposal.
+    pub fn set_brick_enabled(&self, brick_id: &str, is_enabled: bool) -> Result<()> {
+        let change = if is_enabled {
+            CatalogueChange::Enable {
+                id: brick_id.to_owned(),
+            }
+        } else {
+            CatalogueChange::Disable {
+                id: brick_id.to_owned(),
+            }
+        };
+        let deps = &self.0.deps;
+        apply_change(&deps.home, &self.catalogue(), &deps.config.default_steps, &change)?;
+        self.catalogue();
+        self.emit(Event::Catalogue);
+        Ok(())
     }
 
     fn warn_master_with(&self, text: &str, agent_id: Option<&str>, actions: Vec<MessageAction>) -> Result<ChatMessage> {

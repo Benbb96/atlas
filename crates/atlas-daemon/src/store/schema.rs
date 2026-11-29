@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS agents (
   step_started_at TEXT NOT NULL,
   step_wait_ms INTEGER NOT NULL DEFAULT 0,
   waiting_since TEXT,
+  -- Read only to move the merge request of an earlier version into merge_requests.
   mr_url TEXT,
   live_session_id TEXT,
   approval_requested INTEGER NOT NULL DEFAULT 0,
@@ -32,8 +33,15 @@ CREATE TABLE IF NOT EXISTS agents (
   stop_blocks INTEGER NOT NULL DEFAULT 0,
   owns_worktree INTEGER NOT NULL DEFAULT 1,
   archived_at TEXT,
+  feature_id TEXT REFERENCES features(id),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS features (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  epic_ref TEXT,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -62,6 +70,7 @@ CREATE TABLE IF NOT EXISTS agent_steps (
   output_tokens INTEGER,
   cache_read_tokens INTEGER,
   cache_write_tokens INTEGER,
+  tool_calls INTEGER,
   output TEXT,
   session_id TEXT,
   head_sha TEXT,
@@ -77,6 +86,21 @@ CREATE TABLE IF NOT EXISTS agent_workspaces (
   branch TEXT NOT NULL,
   base_branch TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS merge_requests (
+  agent_id TEXT NOT NULL REFERENCES agents(id),
+  url TEXT NOT NULL,
+  title TEXT,
+  state TEXT,
+  pipeline TEXT,
+  head_sha TEXT,
+  threads TEXT NOT NULL DEFAULT '[]',
+  failed_jobs TEXT NOT NULL DEFAULT '[]',
+  answers TEXT NOT NULL DEFAULT '{}',
+  checked_at TEXT,
+  read_error TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (agent_id, url)
 );
 CREATE TABLE IF NOT EXISTS orchestrator_runs (
   id TEXT PRIMARY KEY,
@@ -254,17 +278,29 @@ fn migrate_legacy_agents(db: &Connection) -> rusqlite::Result<()> {
 
 /// Columns and rows added after the first release, for databases created before them.
 pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    // All the columns or none: a crash between a column and the rows it fills would leave them
+    // unfilled for good, since the column is then found and the fill skipped.
+    let transaction = db.unchecked_transaction()?;
     add_column(db, "agents", "base_branch", "TEXT NOT NULL DEFAULT 'main'")?;
     add_column(db, "agents", "owns_worktree", "INTEGER NOT NULL DEFAULT 1")?;
     add_column(db, "agents", "archived_at", "TEXT")?;
+    add_column(db, "agents", "feature_id", "TEXT REFERENCES features(id)")?;
     add_column(db, "messages", "kind", "TEXT NOT NULL DEFAULT 'text'")?;
     add_column(db, "messages", "card", "TEXT")?;
     add_column(db, "messages", "actions", "TEXT")?;
     add_column(db, "repos", "notes", "TEXT NOT NULL DEFAULT '[]'")?;
     add_column(db, "repos", "setup", "TEXT")?;
+    add_column(db, "agent_steps", "tool_calls", "INTEGER")?;
     if add_column(db, "sessions", "group_id", "TEXT NOT NULL DEFAULT ''")? {
         // Sessions of the single workflow: authors kept one session, reviewers a fresh one per pass.
         db.execute_batch("UPDATE sessions SET group_id = CASE role WHEN 'reviewer' THEN 'review' ELSE 'build' END")?;
     }
+    // The single merge request an agent had moves to the table that holds all of them.
+    db.execute_batch(
+        "INSERT OR IGNORE INTO merge_requests (agent_id, url, created_at)
+           SELECT id, mr_url, updated_at FROM agents WHERE mr_url IS NOT NULL AND mr_url != '';
+         UPDATE agents SET mr_url = NULL WHERE mr_url IS NOT NULL;",
+    )?;
+    transaction.commit()?;
     migrate_legacy_agents(db)
 }

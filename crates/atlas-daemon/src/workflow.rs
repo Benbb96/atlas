@@ -55,19 +55,28 @@ pub fn workflow_issues(catalogue: &Catalogue, brick_ids: &[String], before: &[St
     issues
 }
 
-/// What makes a brick a review whose findings call for a correction and another pass.
+/// What makes a brick a review whose findings call for a correction and another pass: a review
+/// by an agent, or the feedback of the merge requests the daemon watches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoopingReview<'a> {
+    /// Severities an agent's review counts; none for the feedback of a merge request, which all counts.
     pub fail_on: &'a [Severity],
     pub max_passes: u32,
-    pub fixed_by: &'a str,
+    /// The bricks that fix the findings, in order, before the next pass.
+    pub fixed_by: &'a [String],
+    /// The pass is the feedback of the merge requests: it is there to be fixed.
+    pub is_watch: bool,
 }
 
 pub fn looping_review(brick: &Brick) -> Option<LoopingReview<'_>> {
+    if brick.fixed_by.is_empty() || (brick.fail_on.is_none() && brick.watch.is_none()) {
+        return None;
+    }
     Some(LoopingReview {
-        fail_on: brick.fail_on.as_deref()?,
+        fail_on: brick.fail_on.as_deref().unwrap_or_default(),
         max_passes: brick.max_passes?,
-        fixed_by: brick.fixed_by.as_deref()?,
+        fixed_by: &brick.fixed_by,
+        is_watch: brick.watch.is_some(),
     })
 }
 
@@ -102,7 +111,7 @@ pub fn evaluate_review_pass(
 ) -> ReviewOutcome {
     if findings == 0 {
         ReviewOutcome::Converged
-    } else if !is_fix_expected {
+    } else if !is_fix_expected && !review.is_watch {
         ReviewOutcome::ReportOnly
     } else if pass >= review.max_passes {
         ReviewOutcome::Exhausted
@@ -129,6 +138,7 @@ pub fn can_share_session(current: SessionTraits<'_>, next: &Brick, next_model: &
         && current.model == next_model
         && next.command.is_none()
         && next.max_passes.is_none()
+        && next.watch.is_none()
         && !next.fresh_session
         && (current.has_subagents || !next.subagents)
         && next.skills.iter().all(|skill| current.skills.contains(skill))
@@ -253,7 +263,7 @@ mod tests {
                 catalogue["correction"].requires.join(" ou ")
             )
         );
-        assert!(issues[1].starts_with("brique inconnue : ghost. Briques du catalogue : correction, "));
+        assert!(issues[1].starts_with("brique inconnue : ghost. Briques du catalogue : address-threads, correction, "));
     }
 
     #[test]

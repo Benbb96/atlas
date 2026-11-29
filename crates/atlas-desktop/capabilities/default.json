@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The page of the factory, shipped with the shell: it asks the shell for the daemon and its token. A page from anywhere else gets no IPC access.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "clipboard-manager:allow-read-text"]
 }

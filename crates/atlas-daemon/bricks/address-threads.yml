@@ -1,0 +1,63 @@
+id: address-threads
+name: MR feedback fix
+description: >
+  Handles what the merge requests of the agent got back: fixes the failed pipeline jobs, and
+  fixes or declines each open thread, answering each one in its thread. Inserted by the daemon
+  after a watch of the merge requests that found feedback, followed by ship.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Traitement des retours de MR
+    en: MR feedback fix
+  description:
+    fr: >
+      Corrige les jobs en échec, corrige ou décline chaque thread ouvert et répond dans chacun.
+      Suivie d'une nouvelle livraison.
+    en: >
+      Fixes the failed jobs, fixes or declines each open thread and answers in each one.
+      Followed by a new ship.
+model: sonnet
+session: build
+# A fresh session for each pass: the feedback and the code are enough.
+freshSession: true
+thresholdMinutes: 40
+# Inserted by the daemon after mr-watch; also usable alone on the threads of a merge request.
+requires: []
+reads: [qualification, mr-watch]
+approval: none
+subagents: false
+needsDependencies: true
+requiresCleanTree: true
+# The step only closes once each thread of the feedback has its answer.
+answersThreads: true
+writes:
+  fixed: "Each failure or thread fixed, with the commit and the test that covers it."
+  declined: "Each thread left as it is and the reason given in its answer, none when there are none."
+  checks: "The commands run and their result."
+instructions: |
+  Goal: leave nothing in the feedback section unhandled. The ship that follows pushes your
+  commits, and the daemon watches the merge requests again. Without a feedback section, the
+  feedback to handle is the open threads of the merge request the master's note points to.
+
+  Failed jobs:
+  - Read the log of each one. GitHub: `gh run view <run id> --log-failed`, the run id is in the
+    link of the job. GitLab: `glab ci trace <job id> -R <host>/<project>`, the job id ends the
+    link of the job.
+  - Fix the cause in the code. A failure that has nothing to do with the change (flaky job,
+    runner, missing secret): do not hide it, ask_user with the exact error.
+
+  Threads:
+  - Read each thread in full at its link, then the code it points to.
+  - Right: fix it. Wrong, already handled or out of the scope of the work: leave it.
+  - Either way, answer it with reply_to_thread: what you fixed and in which commit, or why you
+    leave it. Never resolve a thread: its author does.
+  - A thread that only closes with a decision of the master (choice of approach, trade-off on
+    the need): ask_user right away, with the options and your recommendation.
+
+  Atomic commits with the ticket reference of the case file, and a test that would have caught
+  the problem when possible. Before closing: build, typecheck, lint, and the tests of the files
+  touched.
+
+  Forbidden: pushing (the next step does), rewriting the history, changing what no feedback asks.
+
+  Done when: each failure is fixed or raised to the master, and each thread has its answer.

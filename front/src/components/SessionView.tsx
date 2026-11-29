@@ -12,6 +12,7 @@ import { useMessages } from '@/hooks/use-messages';
 import { Button } from '@/components/ui/button';
 import { AgentReportPanel } from './AgentReportPanel';
 import { ArchiveButton } from './ArchiveButton';
+import { MergeRequestStrip } from './MergeRequestStrip';
 import { STATUS_TONE } from './status-tone';
 
 /** Secondary actions of the header bar. */
@@ -32,6 +33,7 @@ interface SessionViewProps {
 export function SessionView({ agent, agents, now, onBack, onOpenAgent }: SessionViewProps): ReactElement {
   const messages = useMessages();
   const [error, setError] = useState<string | null>(null);
+  const [isPending, setIsPending] = useState(false);
   /** The pane the master picked; until then, the report when the session is closed, else the terminal. */
   const [chosenPane, setChosenPane] = useState<Pane | null>(null);
   const stepName = currentStep(agent)?.name ?? null;
@@ -44,8 +46,12 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
 
   const run = (action: (agentId: string) => Promise<void>, failure: string): void => {
     setError(null);
-    // What the daemon refused says more than "it failed": the master reads why.
-    action(agent.id).catch((cause: unknown) => setError(refusalOf(cause) ?? failure));
+    // A second click while the first call runs would be refused, and shown as a failure of the first.
+    setIsPending(true);
+    action(agent.id)
+      // What the daemon refused says more than "it failed": the master reads why.
+      .catch((cause: unknown) => setError(refusalOf(cause) ?? failure))
+      .finally(() => setIsPending(false));
   };
 
   return (
@@ -76,17 +82,10 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
             </span>
             {elapsed !== null && messages.session.since(elapsed)}
           </span>
-          {agent.mrUrl !== null && (
-            <Button variant="ghost" asChild className={HEADER_ACTION_CLASS}>
-              <a href={agent.mrUrl} target="_blank" rel="noreferrer">
-                {messages.session.viewMergeRequest}
-              </a>
-            </Button>
-          )}
           <Button
             variant={hasLiveSession ? 'ghost' : 'default'}
             className={cn('h-11 px-3 text-[13px]', hasLiveSession ? 'font-normal' : 'font-medium')}
-            disabled={hasLiveSession}
+            disabled={hasLiveSession || isPending}
             onClick={() => run(resumeAgent, messages.session.resumeFailed)}
           >
             {messages.session.resume}
@@ -94,7 +93,7 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
           <Button
             variant="ghost"
             className={HEADER_ACTION_CLASS}
-            disabled={!hasLiveSession}
+            disabled={!hasLiveSession || isPending}
             onClick={() => run(closeAgent, messages.session.closeFailed)}
           >
             {messages.session.close}
@@ -102,6 +101,7 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
           {agent.status === 'done' && <ArchiveButton agentId={agent.id} variant="ghost" className={HEADER_ACTION_CLASS} />}
         </div>
       </div>
+      <MergeRequestStrip agent={agent} />
       {error !== null && (
         <p role="alert" className="m-0 bg-background px-6 pb-2 text-xs text-blocked-text">
           {error}

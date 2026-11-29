@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStatus } from '@/lib/contract';
-import { makeAgent, makeStep } from '@/test/fixtures';
+import { makeAgent, makeMergeRequest, makeStep } from '@/test/fixtures';
 import { AgentCard } from './AgentCard';
 
 const now = Date.parse('2026-11-22T20:21:00.000Z');
@@ -55,6 +55,23 @@ describe('AgentCard', () => {
     expect(card.className).toContain('border-foreground/30');
   });
 
+  it('signals the report of a finished workflow on the card that closes it', () => {
+    const report = { stepName: 'Rapport', markdown: '# Rapport', writtenAt: '2026-11-22T20:20:00.000Z' };
+    const finished = makeAgent({ status: 'done', steps: [makeStep({ state: 'done' })], report });
+    const { container } = render(<AgentCard agent={finished} now={now} isDimmed={false} onOpen={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'PROJ-1, proj, Export CSV, terminé, rapport disponible' })).toBeTruthy();
+    expect(container.querySelector('[data-report]')?.textContent).toBe('Rapport');
+    cleanup();
+
+    // Without a report, or on a card still at work on a step, nothing is signalled.
+    for (const agent of [makeAgent({ status: 'done', steps: [makeStep({ state: 'done' })] }), makeAgent({ report })]) {
+      const { container: other } = render(<AgentCard agent={agent} now={now} isDimmed={false} onOpen={vi.fn()} />);
+      expect(other.querySelector('[data-report]')).toBeNull();
+      expect(screen.getByRole('button').getAttribute('aria-label')).not.toContain('rapport');
+      cleanup();
+    }
+  });
+
   it('gives each status its own border', () => {
     const statuses: AgentStatus[] = ['working', 'waiting', 'blocked', 'done'];
     const borders = statuses.map((status) => {
@@ -64,5 +81,13 @@ describe('AgentCard', () => {
       return border;
     });
     expect(new Set(borders).size).toBe(4);
+  });
+
+  it('shows the pipeline and the threads waiting on its merge request', () => {
+    const agent = makeAgent({ mergeRequests: [makeMergeRequest({ pipeline: 'failed', pendingThreads: 2 })] });
+    render(<AgentCard agent={agent} now={now} isDimmed={false} onOpen={vi.fn()} />);
+    const card = screen.getByRole('button');
+    expect(card.getAttribute('aria-label')).toContain('proj !12, Pipeline en échec, 2 threads à traiter');
+    expect(card.querySelector('[data-merge-requests]')?.textContent).toBe('!122');
   });
 });

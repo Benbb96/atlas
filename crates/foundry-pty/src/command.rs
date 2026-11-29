@@ -41,6 +41,10 @@ fn is_windows_absolute(file: &str) -> bool {
 /// How to start `command` on Windows. A command installed by npm is a `.cmd` shim that only
 /// `cmd.exe` can run, while a native installer ships a `.exe`: going through `cmd.exe` only for
 /// shims keeps free text away from its quoting rules. `path_variable` is the value of `PATH`.
+///
+/// The shim goes after `call`: with `/s`, `cmd.exe` strips the first and the last quote of the
+/// line when it starts with one, which splits a quoted path such as `C:\Program Files\...` at
+/// its space. A line starting with `call` is left as it is.
 pub fn resolve_windows_command(
     command: &str,
     shell: &str,
@@ -49,7 +53,7 @@ pub fn resolve_windows_command(
 ) -> ResolvedCommand {
     let via_shell = |file: &str| ResolvedCommand {
         file: shell.to_owned(),
-        prefix: vec!["/d".into(), "/s".into(), "/c".into(), file.to_owned()],
+        prefix: vec!["/d".into(), "/s".into(), "/c".into(), "call".into(), file.to_owned()],
     };
     let resolved = |file: &str| {
         if SHIM_EXTENSIONS.contains(&windows_extension(file).as_str()) {
@@ -102,7 +106,7 @@ mod tests {
     fn via_shell(file: &str) -> ResolvedCommand {
         ResolvedCommand {
             file: SHELL.into(),
-            prefix: vec!["/d".into(), "/s".into(), "/c".into(), file.into()],
+            prefix: vec!["/d".into(), "/s".into(), "/c".into(), "call".into(), file.into()],
         }
     }
 
@@ -124,6 +128,16 @@ mod tests {
     fn runs_an_npm_shim_through_the_shell() {
         let resolved = resolve_windows_command("claude", SHELL, PATH, |path| path == "C:\\npm\\claude.cmd");
         assert_eq!(resolved, via_shell("C:\\npm\\claude.cmd"));
+    }
+
+    #[test]
+    fn calls_a_shim_whose_path_holds_a_space() {
+        let path = "C:\\Program Files\\nodejs";
+        let resolved = resolve_windows_command("claude", SHELL, path, |candidate| {
+            candidate == "C:\\Program Files\\nodejs\\claude.cmd"
+        });
+        assert_eq!(resolved.prefix[3], "call");
+        assert_eq!(resolved, via_shell("C:\\Program Files\\nodejs\\claude.cmd"));
     }
 
     #[test]

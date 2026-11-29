@@ -5,6 +5,18 @@ description: >
   feedback on the MR. A single pass, no correction. To use alone when the master gives the
   link of an MR to review. Followed by correction, tests, review and ship when he also asks to
   fix the feedback.
+# What the master reads in the settings, in his language.
+labels:
+  name:
+    fr: Revue de MR
+    en: MR review
+  description:
+    fr: >
+      Relit une merge request existante et publie les retours sur la MR, en une seule passe,
+      sans correction.
+    en: >
+      Reviews an existing merge request and posts the feedback on it, in a single pass, without
+      fixing.
 model: opus
 session: review
 thresholdMinutes: 25

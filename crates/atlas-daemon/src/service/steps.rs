@@ -10,10 +10,11 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::brick::{Brick, BrickApproval};
-use crate::claude::read_usage;
-use crate::clock::iso;
+use crate::claude::read_activity;
+use crate::clock::{elapsed_ms, iso};
 use crate::contract::{AgentStatus, MessageAction, MessageKind, StepOutput, StepState};
 use crate::error::{Error, Result, refuse};
+use crate::forge::{merge_request_urls, parse_merge_request_url};
 use crate::language::tr;
 use crate::prompts::{NO_BRANCH_NOTICE, step_brief};
 use crate::store::{AgentPatch, AgentRecord, NewStep, StepPatch, StepRecord};
@@ -62,6 +63,37 @@ pub struct CompleteStepInput {
     pub findings_above_threshold: Option<u32>,
 }
 
+/// Fields of a step that hand over the merge requests it opened: the main one, then the others.
+const MERGE_REQUEST_FIELDS: [&str; 2] = ["mrUrl", "otherMrs"];
+
+/// The merge requests a closed step says it opened. The main field may be a link of a forge Atlas
+/// does not read: it is kept as long as it is a link; in the others only known forges are found.
+fn opened_merge_requests(output: &StepOutput) -> Vec<String> {
+    let mut urls = Vec::new();
+    for field in MERGE_REQUEST_FIELDS {
+        let Some(text) = output.get(field) else {
+            continue;
+        };
+        let found = merge_request_urls(text);
+        let text = text.trim();
+        if found.is_empty()
+            && field == MERGE_REQUEST_FIELDS[0]
+            && text.starts_with("http")
+            && !text.contains(char::is_whitespace)
+        {
+            urls.push(text.to_owned());
+        }
+        urls.extend(found.into_iter().filter(|url| !urls.contains(url)).collect::<Vec<_>>());
+    }
+    urls
+}
+
+/// The step that comes right after the step `step_id` in the agent's workflow.
+fn step_after<'a>(agent: &'a AgentRecord, step_id: &str) -> Option<&'a StepRecord> {
+    let index = agent.steps.iter().position(|step| step.id == step_id)?;
+    agent.steps.get(index + 1)
+}
+
 fn plural(count: u32) -> &'static str {
     if count > 1 { "s" } else { "" }
 }
@@ -92,7 +124,7 @@ impl AgentService {
         let brick = &self.brick(&step.brick_id)?;
         let mut parts = vec![step_brief(&agent, step, brick)];
         if brick.needs_dependencies {
-            parts.extend(self.setup_notices(agent_id));
+            parts.extend(self.setup_notices(&agent));
         }
         self.update(
             agent_id,
@@ -112,7 +144,7 @@ impl AgentService {
             None => false,
         };
         let running: Vec<SetupRun> = self
-            .setup_runs(agent_id)
+            .setup_runs(&agent)
             .into_iter()
             .filter(|run| run.result.borrow().is_none())
             .collect();
@@ -183,6 +215,16 @@ impl AgentService {
                 );
             }
         }
+        if brick.answers_threads {
+            let unanswered = self.unanswered_threads(&agent);
+            if !unanswered.is_empty() {
+                refuse!(
+                    "threads sans réponse : {}. Réponds à chacun avec reply_to_thread : ce qui est corrigé et dans quel commit, ou pourquoi tu le laisses.",
+                    "threads without an answer: {}. Answer each one with reply_to_thread: what is fixed and in which commit, or why you leave it.",
+                    unanswered.join(", ")
+                );
+            }
+        }
         let findings = match (looping_review(brick), input.findings_above_threshold) {
             (None, _) => None,
             (Some(_), Some(findings)) => Some(findings),
@@ -206,7 +248,7 @@ impl AgentService {
     }
 
     /// Records what the current step produced and cost, then moves the agent on.
-    async fn close_step(
+    pub(super) async fn close_step(
         &self,
         agent_id: &str,
         step_id: &str,
@@ -220,12 +262,12 @@ impl AgentService {
         let ended_at = iso(self.now());
         let (worktree, claude_dir, until) = (asked.worktree_path, self.0.deps.claude_dir.clone(), ended_at.clone());
         // The transcripts of a long session weigh tens of megabytes: read off the runtime thread.
-        let (head_sha, usage) = blocking(move || {
-            let usage = match (&session.session_id, &session.started_at) {
-                (Some(session_id), Some(started_at)) => read_usage(&claude_dir, session_id, started_at, &until),
+        let (head_sha, activity) = blocking(move || {
+            let activity = match (&session.session_id, &session.started_at) {
+                (Some(session_id), Some(started_at)) => read_activity(&claude_dir, session_id, started_at, &until),
                 _ => None,
             };
-            (foundry_git::head_commit(&worktree), usage)
+            (foundry_git::head_commit(&worktree), activity)
         })
         .await?;
         // Nothing awaits from here on: of two calls for the same step, the second finds it closed.
@@ -244,35 +286,79 @@ impl AgentService {
         for later in before.upcoming_steps() {
             self.brick(&later.brick_id)?;
         }
-        let opened_mr = output.get("mrUrl").filter(|url| !url.is_empty()).cloned();
+        let opened_mrs = opened_merge_requests(&output);
         self.store().update_step(
             &step.id,
             StepPatch {
                 state: Some(StepState::Done),
                 ended_at: Some(Some(ended_at)),
-                wait_ms: Some(before.step_wait_ms),
+                // A step closed while the agent is still shown waiting counts that wait too.
+                wait_ms: Some(
+                    before.step_wait_ms
+                        + before
+                            .waiting_since
+                            .as_deref()
+                            .map_or(0, |since| elapsed_ms(since, self.now())),
+                ),
                 output: Some(Some(output)),
                 findings: Some(findings),
                 head_sha: Some(head_sha),
-                usage: Some(usage),
+                usage: Some(activity.map(|activity| activity.usage)),
+                tool_calls: Some(activity.map(|activity| activity.tool_calls)),
                 ..StepPatch::default()
             },
         )?;
-        if let Some(mr_url) = opened_mr {
-            self.update(
-                agent_id,
-                AgentPatch {
-                    mr_url: Some(Some(mr_url)),
-                    ..AgentPatch::default()
-                },
-            )?;
+        let added = self.store().add_merge_requests(agent_id, &opened_mrs)?;
+        if !added.is_empty() {
+            let text = match added.len() {
+                1 => tr!("{} a ouvert sa MR.", "{} opened its MR.", before.ticket_ref),
+                count => tr!("{} a ouvert {count} MRs.", "{} opened {count} MRs.", before.ticket_ref),
+            };
+            self.post_merge_request_card(&before, added, &text)?;
         }
+        self.add_followers(agent_id, &step)?;
 
         let hold_reason = match (looping_review(brick), findings) {
             (Some(review), Some(findings)) => self.apply_review_outcome(agent_id, &step, brick, review, findings)?,
             _ => None,
         };
         self.enter_next_step(agent_id, &step, hold_reason)
+    }
+
+    /// Adds after a closed step the bricks in service that follow its brick, unless the workflow
+    /// already goes on with them. A brick that watches merge requests only follows work that has
+    /// one Atlas can read.
+    fn add_followers(&self, agent_id: &str, closed: &StepRecord) -> Result<()> {
+        let catalogue = self.catalogue();
+        let followers: Vec<&Brick> = catalogue
+            .values()
+            .filter(|brick| !brick.is_disabled && brick.follows.contains(&closed.brick_id))
+            .collect();
+        let mut after = closed.id.clone();
+        for follower in followers {
+            let agent = self.store().require_agent(agent_id)?;
+            let has_readable_mr = agent
+                .merge_requests
+                .iter()
+                .any(|merge_request| parse_merge_request_url(&merge_request.url).is_some());
+            if follower.watch.is_some() && !has_readable_mr {
+                continue;
+            }
+            if let Some(next) = step_after(&agent, &after)
+                .filter(|next| next.state == StepState::Upcoming && next.brick_id == follower.id)
+            {
+                after = next.id.clone();
+                continue;
+            }
+            let history: Vec<&StepRecord> = agent.steps.iter().collect();
+            for step in self.continue_passes(&history, self.new_steps(std::slice::from_ref(&follower.id), None)?)? {
+                self.store().insert_step_after(agent_id, &after, &step)?;
+            }
+            if let Some(inserted) = step_after(&self.store().require_agent(agent_id)?, &after) {
+                after = inserted.id.clone();
+            }
+        }
+        Ok(())
     }
 
     /// Shapes the steps that follow a finished review pass. Returns why the agent must stop for the
@@ -287,12 +373,24 @@ impl AgentService {
     ) -> Result<Option<String>> {
         let agent = self.store().require_agent(agent_id)?;
         let upcoming: Vec<&StepRecord> = agent.upcoming_steps().collect();
-        let next = upcoming.first().copied();
-        let is_fix_planned = next.is_some_and(|next| next.brick_id == review.fixed_by);
+        // The fix the workflow already plans: the next steps, as long as they follow fixedBy in order.
+        let planned_fix = upcoming
+            .iter()
+            .zip(review.fixed_by)
+            .take_while(|(next, fix)| next.brick_id == **fix)
+            .count();
+        let is_fix_planned = planned_fix > 0;
         let mut is_needed_later = false;
-        for later in upcoming.iter().filter(|later| later.brick_id != review.fixed_by) {
+        for later in upcoming
+            .iter()
+            .filter(|later| !review.fixed_by.contains(&later.brick_id))
+        {
             is_needed_later |= &self.brick(&later.brick_id)?.requires.contains(&brick.id);
         }
+        let skipped = || StepPatch {
+            state: Some(StepState::Skipped),
+            ..StepPatch::default()
+        };
         match evaluate_review_pass(
             review,
             step.pass,
@@ -300,47 +398,64 @@ impl AgentService {
             is_fix_planned || step.pass > 1 || is_needed_later,
         ) {
             ReviewOutcome::Converged => {
-                let Some(next) = next.filter(|_| is_fix_planned) else {
+                if !is_fix_planned {
                     return Ok(None);
-                };
-                let skipped = || StepPatch {
-                    state: Some(StepState::Skipped),
-                    ..StepPatch::default()
-                };
-                self.store().update_step(&next.id, skipped())?;
+                }
+                for planned in &upcoming[..planned_fix] {
+                    self.store().update_step(&planned.id, skipped())?;
+                }
                 // The pass planned to reread the correction would reread the same commits.
-                if let Some(recheck) = upcoming.get(1).filter(|recheck| recheck.brick_id == brick.id) {
+                if let Some(recheck) = upcoming.get(planned_fix).filter(|recheck| recheck.brick_id == brick.id) {
                     self.store().update_step(&recheck.id, skipped())?;
                 }
                 Ok(None)
             }
             ReviewOutcome::ReportOnly => Ok(None),
             ReviewOutcome::FixAndReview => {
-                if !is_fix_planned
-                    && let Some(fix) = self.new_steps(&[review.fixed_by.to_owned()], None)?.into_iter().next()
-                {
-                    self.store().insert_step_after(agent_id, &step.id, &fix)?;
+                // The fix gets the bricks it lacks, in order, right after what is already planned.
+                let mut last_fix_id = upcoming[..planned_fix]
+                    .last()
+                    .map_or_else(|| step.id.clone(), |planned| planned.id.clone());
+                for fix in self.new_steps(&review.fixed_by[planned_fix..], None)? {
+                    self.store().insert_step_after(agent_id, &last_fix_id, &fix)?;
+                    let refreshed = self.store().require_agent(agent_id)?;
+                    if let Some(inserted) = step_after(&refreshed, &last_fix_id) {
+                        last_fix_id = inserted.id.clone();
+                    }
                 }
                 let refreshed = self.store().require_agent(agent_id)?;
-                if let Some(fix_step) = refreshed.upcoming_steps().next() {
-                    let pass = step.pass + 1;
-                    let next_pass = NewStep {
-                        brick_id: step.brick_id.clone(),
-                        name: step.name.clone(),
-                        model: pass_model(brick, pass).to_owned(),
-                        state: StepState::Upcoming,
-                        pass,
-                    };
-                    self.store().insert_step_after(agent_id, &fix_step.id, &next_pass)?;
+                // A recheck already planned after the fix gives way to the numbered next pass:
+                // kept, both would reread the same commits.
+                if let Some(recheck) = step_after(&refreshed, &last_fix_id)
+                    .filter(|recheck| recheck.state == StepState::Upcoming && recheck.brick_id == step.brick_id)
+                {
+                    self.store().update_step(&recheck.id, skipped())?;
                 }
+                let pass = step.pass + 1;
+                let next_pass = NewStep {
+                    brick_id: step.brick_id.clone(),
+                    name: step.name.clone(),
+                    model: pass_model(brick, pass).to_owned(),
+                    state: StepState::Upcoming,
+                    pass,
+                };
+                self.store().insert_step_after(agent_id, &last_fix_id, &next_pass)?;
                 Ok(None)
             }
-            ReviewOutcome::Exhausted => Ok(Some(tr!(
-                "{} passes de review sans converger : il reste {findings} finding{} au seuil",
-                "{} review passes without converging: {findings} finding{} left at the threshold",
-                step.pass,
-                plural(findings)
-            ))),
+            ReviewOutcome::Exhausted => Ok(Some(if review.is_watch {
+                tr!(
+                    "{} passes sur les retours des MRs sans converger : il en reste {findings}",
+                    "{} passes on the feedback of the MRs without converging: {findings} left",
+                    step.pass
+                )
+            } else {
+                tr!(
+                    "{} passes de review sans converger : il reste {findings} finding{} au seuil",
+                    "{} review passes without converging: {findings} finding{} left at the threshold",
+                    step.pass,
+                    plural(findings)
+                )
+            })),
         }
     }
 
@@ -387,12 +502,12 @@ impl AgentService {
             } else {
                 tr!("{} est terminé", "{} is done", agent.ticket_ref)
             };
-            let open = match done.mr_url {
-                Some(url) => MessageAction::Link {
+            let open = match done.merge_requests.as_slice() {
+                [only] => MessageAction::Link {
                     label: tr!("Ouvrir la MR", "Open the MR"),
-                    url,
+                    url: only.url.clone(),
                 },
-                None => MessageAction::Session,
+                _ => MessageAction::Session,
             };
             let text = match hold_reason {
                 Some(reason) => tr!("{what}, mais {reason}.", "{what}, but {reason}."),
@@ -467,6 +582,12 @@ impl AgentService {
             ));
         }
         self.move_to_new_session(agent_id, &format!("step {} done", closed.brick_id))?;
+        if next_brick.watch.is_some() {
+            return Ok(format!(
+                "Step {} closed. Atlas now watches the merge requests itself: this session is about to close, end without any other action.",
+                closed.name
+            ));
+        }
         Ok(format!(
             "Step {} closed. The step {} goes to another session: this one is about to close, end without any other action.",
             closed.name, next.name
@@ -514,6 +635,8 @@ impl AgentService {
                 pass: step.pass,
             })
             .collect();
+        // Built before the first write: a brick gone meanwhile refuses the change, not half of it.
+        let upcoming = self.continue_passes(&kept, self.new_steps(brick_ids, None)?)?;
         if let Some(current) = current.filter(|_| !is_current_started) {
             self.store().update_step(
                 &current.id,
@@ -523,7 +646,6 @@ impl AgentService {
                 },
             )?;
         }
-        let upcoming = self.continue_passes(&kept, self.new_steps(brick_ids, None)?)?;
         self.store().replace_upcoming_steps(agent_id, &dropped, &upcoming)?;
         if is_current_started {
             return Ok(false);
@@ -565,9 +687,13 @@ impl AgentService {
     /// Numbers the review passes of `steps` after those the agent already ran: a pass the master asks
     /// for once the reviews stopped is the next one, so it rereads only the fix commits and the cap
     /// still holds.
-    fn continue_passes(&self, history: &[&StepRecord], mut steps: Vec<NewStep>) -> Result<Vec<NewStep>> {
+    pub(super) fn continue_passes(&self, history: &[&StepRecord], mut steps: Vec<NewStep>) -> Result<Vec<NewStep>> {
         let mut last_pass: HashMap<String, u32> = HashMap::new();
-        for step in history.iter().filter(|step| step.state == StepState::Done) {
+        // A pass under way counts as run: the next one follows it.
+        for step in history
+            .iter()
+            .filter(|step| matches!(step.state, StepState::Done | StepState::Current))
+        {
             let pass = last_pass.entry(step.brick_id.clone()).or_default();
             *pass = (*pass).max(step.pass);
         }
@@ -590,6 +716,10 @@ impl AgentService {
         self.post_card(MessageKind::Workflow, &self.store().require_agent(agent_id)?, reason)?;
         if needs_session && !self.has_live_session(agent_id) {
             return self.open_step_session_or_block(agent_id, false, None);
+        }
+        // A delivered agent reopened to talk: the new step needs its own session, model and brief.
+        if needs_session {
+            self.move_to_new_session(agent_id, "the workflow changed")?;
         }
         self.update(agent_id, AgentPatch::default())
     }
@@ -672,6 +802,9 @@ impl AgentService {
         if !issues.is_empty() {
             refuse!("parcours refusé : {}", "workflow refused: {}", issues.join(" ; "));
         }
+        // Every brick is found before the session closes: one gone meanwhile refuses the jump
+        // instead of leaving the agent at work with no step.
+        self.new_steps(brick_ids, None)?;
         self.close_session(agent_id, "moved on by the orchestrator", Duration::ZERO)?;
         if let Some(current) = agent.current_step() {
             self.store().update_step(

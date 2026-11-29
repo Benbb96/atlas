@@ -5,6 +5,7 @@ import { Children, createContext, useContext, useMemo, type ReactElement, type R
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { AgentView } from '@/lib/contract';
+import { useMessages } from '@/hooks/use-messages';
 import { MessageText } from './MessageText';
 
 interface MarkdownMessageProps {
@@ -70,6 +71,9 @@ const COMPONENTS: Components = {
       <Mentions>{children}</Mentions>
     </em>
   ),
+  // The table scrolls inside its own frame: squeezed into the width of the pane, its columns
+  // would break their words one letter per line.
+  table: ({ children }) => <ScrollableTable>{children}</ScrollableTable>,
   td: ({ children }) => (
     <td>
       <Mentions>{children}</Mentions>
@@ -95,9 +99,37 @@ const COMPONENTS: Components = {
       <Mentions>{children}</Mentions>
     </h3>
   ),
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }) =>
+    isExternalLink(href) ? (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
 };
+
+/** Focusable, so a keyboard reaches the columns past the edge: WebKit does not focus a scroller by itself. */
+function ScrollableTable({ children }: { children: ReactNode }): ReactElement {
+  const messages = useMessages();
+  return (
+    <div className="atlas-markdown-table" role="region" aria-label={messages.markdown.table} tabIndex={0}>
+      <table>{children}</table>
+    </div>
+  );
+}
+
+const EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+/**
+ * A relative link resolves against the page, which is the application itself (`http://tauri.localhost/...`
+ * on Windows): opened in a new window it shows a second Atlas, so only links that leave it stay links.
+ */
+function isExternalLink(href: string | undefined): href is string {
+  if (href === undefined) return false;
+  try {
+    return EXTERNAL_PROTOCOLS.has(new URL(href).protocol);
+  } catch {
+    return false;
+  }
+}
