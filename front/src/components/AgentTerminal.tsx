@@ -3,12 +3,13 @@
 
 import { useEffect, useRef, type ReactElement } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { TERMINAL_SCROLLBACK_LINES, type TerminalClientEvent } from '@/lib/contract';
 import { websocketUrl } from '@/lib/daemon-connection';
 import { messages } from '@/lib/i18n';
 import { parseTerminalServerEvent } from '@/lib/socket-events';
+import { subscribeTheme } from '@/lib/theme';
 import { useMessages } from '@/hooks/use-messages';
 
 interface AgentTerminalProps {
@@ -19,6 +20,15 @@ interface AgentTerminalProps {
 
 function cssToken(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+/** Read from the tokens of the theme shown, so it must be read again when the theme changes. */
+function terminalTheme(): ITheme {
+  return {
+    background: cssToken('--terminal'),
+    foreground: cssToken('--terminal-foreground'),
+    cursor: cssToken('--terminal-foreground'),
+  };
 }
 
 const FONT_FAMILY = "'JetBrains Mono Variable', ui-monospace, monospace";
@@ -42,11 +52,7 @@ function openTerminal(container: HTMLElement, agentId: string): () => void {
     lineHeight: 1.35,
     cursorBlink: true,
     scrollback: TERMINAL_SCROLLBACK_LINES,
-    theme: {
-      background: cssToken('--terminal'),
-      foreground: cssToken('--terminal-foreground'),
-      cursor: cssToken('--terminal-foreground'),
-    },
+    theme: terminalTheme(),
   });
   const fit = new FitAddon();
   terminal.loadAddon(fit);
@@ -80,9 +86,14 @@ function openTerminal(container: HTMLElement, agentId: string): () => void {
     if (terminal.cols !== cols || terminal.rows !== rows) sendSize();
   });
   observer.observe(container);
+  // `showTheme` swaps the class the tokens key on before it notifies, so they already hold the new theme.
+  const unsubscribeTheme = subscribeTheme(() => {
+    terminal.options.theme = terminalTheme();
+  });
   if (!isTypingElsewhere(container)) terminal.focus();
 
   return () => {
+    unsubscribeTheme();
     observer.disconnect();
     input.dispose();
     socket.close();
