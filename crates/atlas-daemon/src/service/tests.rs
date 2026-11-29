@@ -12,6 +12,7 @@ use super::sessions::{PASTE_SUBMIT_DELAY, quote_argument};
 use super::steps::field_text;
 use super::*;
 use crate::contract::{CatalogueChange, CatalogueDecision, CreateAgentInput, RepoInput, StepState, StepUsage};
+use crate::forge::ForgeReading;
 use crate::prompts::{NO_BRANCH_NOTICE, PENDING_MESSAGE_PROMPT, RESUME_PROMPT};
 use crate::testing::{DAEMON_URL, Env, git, ids, init_repository, refusal, settle};
 
@@ -2532,5 +2533,101 @@ mod grouping_agents_into_features {
         assert!(refusal(env.service.create_feature(" ", None)).contains("title"));
         env.service.archive(&agent.id).expect("archive");
         assert!(refusal(env.service.set_feature(&agent.id, Some(&feature.id))).contains(&agent.ticket_ref));
+    }
+}
+
+mod following_merge_requests {
+    use super::*;
+    use crate::contract::{MergeRequestState, PipelineState};
+    use crate::testing::{reading, thread};
+
+    const MR: &str = "https://gitlab.com/team/shop/-/merge_requests/7";
+
+    async fn launch_on_merge_request(env: &Env) -> AgentRecord {
+        env.launch(CreateAgentInput {
+            mr_url: Some(MR.to_owned()),
+            steps: Some(ids(&["tache"])),
+            ..env.launch_input()
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn reads_a_merge_request_and_tells_the_board_what_changed() {
+        let env = Env::new();
+        let agent = launch_on_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                threads: vec![thread("d1", "n1")],
+                ..reading()
+            }),
+        );
+        let mut events = env.service.subscribe();
+        env.service.poll_merge_requests().await.expect("poll");
+        let merge_request = &env.agent(&agent.id).merge_requests[0];
+        assert_eq!(
+            (merge_request.title.as_deref(), merge_request.pipeline),
+            (Some("feat: relances"), Some(PipelineState::Running))
+        );
+        assert_eq!(merge_request.pending_threads().count(), 1);
+        assert!(matches!(events.try_recv(), Ok(Event::Agent(_))));
+
+        // Read again before its time: nothing new is asked of the forge.
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 1);
+        // A running pipeline is read again within the minute; the same answer is no news.
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 2);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn keeps_what_it_knew_when_the_forge_cannot_be_read() {
+        let env = Env::new();
+        let agent = launch_on_merge_request(&env).await;
+        env.forge.set(MR, Ok(reading()));
+        env.service.poll_merge_requests().await.expect("poll");
+        env.forge.set(MR, Err("glab failed: 401 Unauthorized".to_owned()));
+        env.clock.advance_minutes(6);
+        env.service.poll_merge_requests().await.expect("poll");
+        let merge_request = &env.agent(&agent.id).merge_requests[0];
+        assert_eq!(merge_request.pipeline, Some(PipelineState::Success));
+        assert_eq!(
+            merge_request.read_error.as_deref(),
+            Some("glab failed: 401 Unauthorized")
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_reading_a_merge_request_once_merged() {
+        let env = Env::new();
+        launch_on_merge_request(&env).await;
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                state: MergeRequestState::Merged,
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        env.clock.advance_minutes(60);
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn leaves_alone_a_link_of_a_forge_it_does_not_read() {
+        let env = Env::new();
+        env.launch(CreateAgentInput {
+            mr_url: Some("https://forge.test/mr/4".to_owned()),
+            steps: Some(ids(&["tache"])),
+            ..env.launch_input()
+        })
+        .await;
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.forge.reads(), 0);
     }
 }

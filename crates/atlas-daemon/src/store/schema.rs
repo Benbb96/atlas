@@ -90,6 +90,15 @@ CREATE TABLE IF NOT EXISTS agent_workspaces (
 CREATE TABLE IF NOT EXISTS merge_requests (
   agent_id TEXT NOT NULL REFERENCES agents(id),
   url TEXT NOT NULL,
+  title TEXT,
+  state TEXT,
+  pipeline TEXT,
+  head_sha TEXT,
+  threads TEXT NOT NULL DEFAULT '[]',
+  failed_jobs TEXT NOT NULL DEFAULT '[]',
+  answers TEXT NOT NULL DEFAULT '{}',
+  checked_at TEXT,
+  read_error TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (agent_id, url)
 );

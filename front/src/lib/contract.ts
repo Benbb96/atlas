@@ -76,6 +76,16 @@ epicRef: string | null, };
 export type Forge = "github" | "gitlab";
 
 /**
+ * Where a merge request stands on its forge.
+ */
+export type MergeRequestState = "open" | "draft" | "merged" | "closed";
+
+/**
+ * The checks of the last commit of a merge request, all of them taken together.
+ */
+export type PipelineState = "none" | "running" | "success" | "failed" | "canceled";
+
+/**
  * A merge request of an agent, as the board shows it.
  */
 export type MergeRequestView = { url: string, 
@@ -86,7 +96,27 @@ forge: Forge | null,
 /**
  * Path of the project on the forge, or the host of a forge Atlas does not read.
  */
-project: string, number: number | null, };
+project: string, number: number | null, 
+/**
+ * What the forge last said, none until Atlas has read it or for a forge it does not read.
+ */
+title: string | null, state: MergeRequestState | null, pipeline: PipelineState | null, 
+/**
+ * Threads still open that wait for an answer: new ones, or answered ones someone wrote in since.
+ */
+pendingThreads: number, 
+/**
+ * Threads still open that the agent answered, with nothing written since.
+ */
+answeredThreads: number, 
+/**
+ * ISO date of the last reading, none before the first.
+ */
+checkedAt: string | null, 
+/**
+ * Why the last reading failed (forge tool missing, access refused), none when it worked.
+ */
+readError: string | null, };
 
 export type AgentView = { id: string, ticketRef: string, title: string, 
 /**

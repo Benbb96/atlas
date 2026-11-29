@@ -9,8 +9,9 @@ use std::path::Path;
 use rusqlite::Row;
 
 use crate::contract::{
-    AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, FeatureView, MergeRequestView, MessageAction,
-    MessageKind, MessageRole, REPORT_FIELD, RepoView, SessionView, StepField, StepState, StepUsage,
+    AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, FeatureView, MergeRequestState, MergeRequestView,
+    MessageAction, MessageKind, MessageRole, PipelineState, REPORT_FIELD, RepoView, SessionView, StepField, StepState,
+    StepUsage,
 };
 use crate::forge::parse_merge_request_url;
 
@@ -211,24 +212,53 @@ fn latest_report(steps: &[StepRecord]) -> Option<AgentReport> {
     })
 }
 
+pub(super) fn to_merge_request(row: &Row<'_>) -> rusqlite::Result<MergeRequestRecord> {
+    let state: Option<String> = row.get("state")?;
+    let pipeline: Option<String> = row.get("pipeline")?;
+    Ok(MergeRequestRecord {
+        url: row.get("url")?,
+        title: row.get("title")?,
+        state: state
+            .map(|state| MergeRequestState::parse(&state).ok_or_else(|| invalid("state", &state)))
+            .transpose()?,
+        pipeline: pipeline
+            .map(|pipeline| PipelineState::parse(&pipeline).ok_or_else(|| invalid("pipeline", &pipeline)))
+            .transpose()?,
+        head_sha: row.get("head_sha")?,
+        threads: json_column("threads", &row.get::<_, String>("threads")?)?,
+        failed_jobs: json_column("failed_jobs", &row.get::<_, String>("failed_jobs")?)?,
+        answers: json_column("answers", &row.get::<_, String>("answers")?)?,
+        checked_at: row.get("checked_at")?,
+        read_error: row.get("read_error")?,
+    })
+}
+
 fn to_merge_request_view(merge_request: &MergeRequestRecord) -> MergeRequestView {
     let url = &merge_request.url;
-    match parse_merge_request_url(url) {
-        Some(found) => MergeRequestView {
-            url: url.clone(),
-            forge: Some(found.forge),
-            project: found.project,
-            number: Some(found.number),
-        },
-        None => MergeRequestView {
-            url: url.clone(),
-            forge: None,
-            project: url
-                .split_once("://")
+    let (forge, project, number) = match parse_merge_request_url(url) {
+        Some(found) => (Some(found.forge), found.project, Some(found.number)),
+        None => (
+            None,
+            url.split_once("://")
                 .map_or(url.as_str(), |(_, rest)| rest.split('/').next().unwrap_or(rest))
                 .to_owned(),
-            number: None,
-        },
+            None,
+        ),
+    };
+    let pending = u32::try_from(merge_request.pending_threads().count()).unwrap_or(u32::MAX);
+    let open = u32::try_from(merge_request.threads.len()).unwrap_or(u32::MAX);
+    MergeRequestView {
+        url: url.clone(),
+        forge,
+        project,
+        number,
+        title: merge_request.title.clone(),
+        state: merge_request.state,
+        pipeline: merge_request.pipeline,
+        pending_threads: pending,
+        answered_threads: open - pending,
+        checked_at: merge_request.checked_at.clone(),
+        read_error: merge_request.read_error.clone(),
     }
 }
 

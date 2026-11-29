@@ -124,6 +124,7 @@ pub(crate) fn review_agent() -> AgentRecord {
         waiting_since: None,
         merge_requests: vec![MergeRequestRecord {
             url: "https://forge.test/mr/4".to_owned(),
+            ..MergeRequestRecord::default()
         }],
         live_session_id: None,
         approval_requested: false,

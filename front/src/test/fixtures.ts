@@ -54,6 +54,13 @@ export function makeMergeRequest(overrides: Partial<MergeRequestView> = {}): Mer
     forge: 'gitlab',
     project: 'team/proj',
     number: 12,
+    title: 'feat: export CSV',
+    state: 'open',
+    pipeline: 'success',
+    pendingThreads: 0,
+    answeredThreads: 0,
+    checkedAt: '2026-11-22T20:00:00.000Z',
+    readError: null,
     ...overrides,
   };
 }

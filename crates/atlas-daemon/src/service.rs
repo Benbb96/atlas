@@ -30,6 +30,7 @@ use crate::contract::{
     MessageRole, parse_repo_note,
 };
 use crate::error::{Error, Result, refuse};
+use crate::forge::ForgeClient;
 use crate::language::tr;
 use crate::notifier::Notifier;
 use crate::projects::ProjectRegistry;
@@ -44,6 +45,7 @@ mod hooks;
 mod installs;
 mod language;
 mod launch;
+mod merge_requests;
 mod sessions;
 mod steps;
 mod supervision;
@@ -128,6 +130,8 @@ pub struct ServiceDeps {
     pub hook_executable: String,
     pub launcher: Box<dyn TerminalLauncher>,
     pub notifier: Box<dyn Notifier>,
+    /// What reads the merge requests of the agents on their forge, and answers their threads.
+    pub forge: Arc<dyn ForgeClient>,
     /// Where Claude Code keeps its transcripts, read for what a step consumed.
     pub claude_dir: PathBuf,
     /// Claude Code's state file, where a repository is marked trusted.

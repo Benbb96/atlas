@@ -227,7 +227,14 @@ export const contractSample = {
                 "url": "https://forge.test/mr/4",
                 "forge": null,
                 "project": "forge.test",
-                "number": null
+                "number": null,
+                "title": null,
+                "state": null,
+                "pipeline": null,
+                "pendingThreads": 0,
+                "answeredThreads": 0,
+                "checkedAt": null,
+                "readError": null
               }
             ],
             "liveSessionId": null,
@@ -466,7 +473,14 @@ export const contractSample = {
             "url": "https://forge.test/mr/4",
             "forge": null,
             "project": "forge.test",
-            "number": null
+            "number": null,
+            "title": null,
+            "state": null,
+            "pipeline": null,
+            "pendingThreads": 0,
+            "answeredThreads": 0,
+            "checkedAt": null,
+            "readError": null
           }
         ],
         "liveSessionId": null,

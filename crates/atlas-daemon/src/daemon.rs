@@ -16,6 +16,7 @@ use crate::catalogue::LiveCatalogue;
 use crate::claude::{claude_dir, claude_state_path, process_env, write_secret};
 use crate::clock::system_clock;
 use crate::config::load_config;
+use crate::forge::CliForge;
 use crate::language::{self, tr};
 use crate::notifier::OsNotifier;
 use crate::orchestrator::{Orchestrator, create_claude_runner};
@@ -27,6 +28,8 @@ use crate::workflow::workflow_issues;
 
 /// Longest the daemon waits for its clients to hang up once asked to stop.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// How often the daemon looks for merge requests due for a reading; each has its own pace.
+const MERGE_REQUEST_TICK: Duration = Duration::from_secs(10);
 
 /// The secret shared between the daemon, the hooks and the MCP clients of the agents, created on first run.
 pub fn load_token(home: &Path) -> anyhow::Result<String> {
@@ -161,6 +164,9 @@ pub async fn run(home: PathBuf) -> anyhow::Result<()> {
         hook_executable,
         launcher: Box::new(PtyLauncher),
         notifier: Box::new(OsNotifier),
+        forge: Arc::new(CliForge {
+            environment: process_env(),
+        }),
         claude_dir: claude_dir(),
         claude_state_path: claude_state_path(),
         environment: process_env(),
@@ -209,6 +215,16 @@ pub async fn run(home: PathBuf) -> anyhow::Result<()> {
             ticks.tick().await;
             if let Err(error) = supervisor.supervise() {
                 tracing::error!("{}", tr!("supervision : {error}", "supervision: {error}"));
+            }
+        }
+    });
+    let watcher = service.clone();
+    tokio::spawn(async move {
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + MERGE_REQUEST_TICK, MERGE_REQUEST_TICK);
+        loop {
+            ticks.tick().await;
+            if let Err(error) = watcher.poll_merge_requests().await {
+                tracing::error!("{}", tr!("merge requests : {error}", "merge requests: {error}"));
             }
         }
     });

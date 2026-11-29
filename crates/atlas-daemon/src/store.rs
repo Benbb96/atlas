@@ -6,6 +6,7 @@
 //! The schema and its migrations go back to the first version of Atlas: a registry created by any
 //! earlier version opens as it is.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -15,10 +16,11 @@ use uuid::Uuid;
 
 use crate::clock::{Clock, iso};
 use crate::contract::{
-    AgentStatus, ChatMessage, FeatureView, MessageAction, MessageCard, MessageKind, MessageRole, RepoView, SessionView,
-    StepOutput, StepState, StepUsage,
+    AgentStatus, ChatMessage, FeatureView, MergeRequestState, MessageAction, MessageCard, MessageKind, MessageRole,
+    PipelineState, RepoView, SessionView, StepOutput, StepState, StepUsage,
 };
 use crate::error::{Error, Result};
+use crate::forge::{FailedJob, ForgeReading, ForgeThread};
 use crate::language::tr;
 
 mod rows;
@@ -27,7 +29,7 @@ mod schema;
 pub(crate) mod tests;
 
 pub use rows::to_agent_view;
-use rows::{to_agent, to_message, to_repo, to_session, to_step};
+use rows::{to_agent, to_merge_request, to_message, to_repo, to_session, to_step};
 use schema::{SCHEMA, migrate};
 
 /// A step of an agent's workflow, with what the daemon keeps besides the public view.
@@ -66,10 +68,30 @@ pub struct ExtraWorkspace {
     pub base_branch: String,
 }
 
-/// A merge request of an agent: the link is all the registry needs to find it again on its forge.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A merge request of an agent: its link, what its forge last said, and the threads the agent answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergeRequestRecord {
     pub url: String,
+    pub title: Option<String>,
+    pub state: Option<MergeRequestState>,
+    pub pipeline: Option<PipelineState>,
+    pub head_sha: Option<String>,
+    /// The threads still open at the last reading.
+    pub threads: Vec<ForgeThread>,
+    pub failed_jobs: Vec<FailedJob>,
+    /// For each thread the agent answered, the id of its answer.
+    pub answers: BTreeMap<String, String>,
+    pub checked_at: Option<String>,
+    pub read_error: Option<String>,
+}
+
+impl MergeRequestRecord {
+    /// Open threads waiting for an answer: never answered, or someone wrote after the answer.
+    pub fn pending_threads(&self) -> impl Iterator<Item = &ForgeThread> {
+        self.threads
+            .iter()
+            .filter(|thread| self.answers.get(&thread.id) != Some(&thread.last_note_id))
+    }
 }
 
 /// What goes with the text of a chat message.
@@ -291,7 +313,7 @@ fn steps_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<StepRecord>
 
 fn merge_requests_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<MergeRequestRecord>> {
     db.prepare("SELECT * FROM merge_requests WHERE agent_id = ? ORDER BY created_at, rowid")?
-        .query_map([agent_id], |row| Ok(MergeRequestRecord { url: row.get("url")? }))?
+        .query_map([agent_id], to_merge_request)?
         .collect()
 }
 
@@ -490,6 +512,40 @@ impl Store {
             }
         }
         Ok(added)
+    }
+
+    /// Keeps what the forge said of a merge request, or why it could not be read: then what it
+    /// said before stays, the error beside it.
+    pub fn save_reading(
+        &self,
+        agent_id: &str,
+        url: &str,
+        reading: &std::result::Result<ForgeReading, String>,
+    ) -> Result<()> {
+        let stamp = self.stamp();
+        let db = self.db();
+        match reading {
+            Ok(reading) => db.execute(
+                "UPDATE merge_requests SET title = ?, state = ?, pipeline = ?, head_sha = ?, threads = ?, failed_jobs = ?,
+                   checked_at = ?, read_error = NULL WHERE agent_id = ? AND url = ?",
+                params![
+                    reading.title,
+                    reading.state.as_str(),
+                    reading.pipeline.as_str(),
+                    reading.head_sha,
+                    serde_json::to_string(&reading.threads)?,
+                    serde_json::to_string(&reading.failed_jobs)?,
+                    stamp,
+                    agent_id,
+                    url
+                ],
+            )?,
+            Err(error) => db.execute(
+                "UPDATE merge_requests SET checked_at = ?, read_error = ? WHERE agent_id = ? AND url = ?",
+                params![stamp, error, agent_id, url],
+            )?,
+        };
+        Ok(())
     }
 
     pub fn get_agent(&self, id: &str) -> Result<Option<AgentRecord>> {
