@@ -266,9 +266,10 @@ pub fn load_catalogue(home: &Path) -> Result<Catalogue, ConfigError> {
     read_catalogue(home)
 }
 
-/// Name, date and size of each brick file, and the skills and subagents present: tells whether what
-/// the catalogue depends on changed since it was last read.
-type Stamp = Vec<(String, Option<SystemTime>, u64)>;
+/// Name, date and content hash of each brick file, and the skills and subagents present: tells
+/// whether what the catalogue depends on changed since it was last read. The date alone would miss
+/// two edits of the same size within the resolution of the file system (a second on some).
+type Stamp = Vec<(String, Option<SystemTime>, String)>;
 
 fn stamp(home: &Path) -> Stamp {
     // A skill counts once its SKILL.md is there, which can come after its folder.
@@ -282,7 +283,7 @@ fn stamp(home: &Path) -> Stamp {
                 (
                     format!("{folder}/{}", entry.file_name().to_string_lossy()),
                     None,
-                    u64::from(is_there),
+                    is_there.to_string(),
                 )
             })
             .collect()
@@ -296,12 +297,11 @@ fn stamp(home: &Path) -> Stamp {
             is_brick_file(&name.to_string_lossy()) || name == DISABLED_FILE
         })
         .map(|entry| {
-            let metadata = entry.metadata().ok();
-            (
-                entry.file_name().to_string_lossy().into_owned(),
-                metadata.as_ref().and_then(|metadata| metadata.modified().ok()),
-                metadata.map_or(0, |metadata| metadata.len()),
-            )
+            let modified = entry.metadata().ok().and_then(|metadata| metadata.modified().ok());
+            let content = std::fs::read(entry.path())
+                .map(|bytes| hash(&bytes))
+                .unwrap_or_default();
+            (entry.file_name().to_string_lossy().into_owned(), modified, content)
         })
         .collect();
     files.extend(names(SKILLS_DIR, SKILL_FILE));
@@ -486,6 +486,23 @@ pub(crate) mod tests {
             std::fs::read(dir.path().join("deep-review/references/method.md")).expect("file"),
             NEW
         );
+    }
+
+    #[test]
+    fn sees_an_edit_of_the_same_size_made_within_the_same_second() {
+        let home = tempfile::tempdir().expect("home");
+        let live = LiveCatalogue::load(home.path()).expect("catalogue");
+        let plan = home.path().join("bricks/plan.yml");
+        let modified = std::fs::metadata(&plan).expect("metadata").modified().expect("date");
+        edit(&plan, "model: opus", "model: haik");
+        std::fs::File::options()
+            .write(true)
+            .open(&plan)
+            .expect("open")
+            .set_modified(modified)
+            .expect("date kept");
+        assert_eq!(live.refresh(), Refresh::Reloaded);
+        assert_eq!(live.current()["plan"].model, "haik");
     }
 
     #[test]
