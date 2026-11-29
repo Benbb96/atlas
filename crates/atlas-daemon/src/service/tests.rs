@@ -2111,6 +2111,28 @@ mod installing_the_dependencies_of_a_new_worktree {
     }
 
     #[tokio::test]
+    async fn forgets_an_install_in_a_folder_the_agent_left() {
+        let env = Env::new();
+        with_setup(&env, "sleep 5").await;
+        let agent = env.launch(building(&env)).await;
+        assert_eq!(env.service.setup_notices(&env.agent(&agent.id)).len(), 1);
+        env.store
+            .update_agent(
+                &agent.id,
+                AgentPatch {
+                    worktree_path: Some("/elsewhere".to_owned()),
+                    ..AgentPatch::default()
+                },
+            )
+            .expect("moved");
+        let moved = env.agent(&agent.id);
+        assert!(env.service.setup_notices(&moved).is_empty());
+        let started = std::time::Instant::now();
+        env.service.next_step_when_ready(&agent.id).await.expect("brief");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
     async fn tells_the_building_step_and_the_master_when_the_install_failed() {
         let env = Env::new();
         with_setup(&env, "exit 3").await;

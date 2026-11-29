@@ -92,7 +92,7 @@ impl AgentService {
         let brick = &self.brick(&step.brick_id)?;
         let mut parts = vec![step_brief(&agent, step, brick)];
         if brick.needs_dependencies {
-            parts.extend(self.setup_notices(agent_id));
+            parts.extend(self.setup_notices(&agent));
         }
         self.update(
             agent_id,
@@ -112,7 +112,7 @@ impl AgentService {
             None => false,
         };
         let running: Vec<SetupRun> = self
-            .setup_runs(agent_id)
+            .setup_runs(&agent)
             .into_iter()
             .filter(|run| run.result.borrow().is_none())
             .collect();
