@@ -22,11 +22,12 @@ export function useAtlasStream(): StreamState {
     let isDisposed = false;
 
     const connect = (): void => {
-      socket = new WebSocket(websocketUrl('/ws'));
-      socket.addEventListener('open', () => {
+      const current = new WebSocket(websocketUrl('/ws'));
+      socket = current;
+      current.addEventListener('open', () => {
         dispatch({ type: 'connection', isConnected: true });
       });
-      socket.addEventListener('message', (event: MessageEvent<string>) => {
+      current.addEventListener('message', (event: MessageEvent<string>) => {
         const serverEvent = parseServerEvent(event.data);
         if (serverEvent === null) return;
         // Only a daemon that sent its state is back: one that accepts then hangs up keeps the backoff.
@@ -37,11 +38,13 @@ export function useAtlasStream(): StreamState {
         }
         dispatch(serverEvent);
       });
-      socket.addEventListener('close', () => {
-        dispatch({ type: 'connection', isConnected: false });
-        if (isDisposed) {
+      current.addEventListener('close', () => {
+        // The close of a socket the hook let go of, unmounted or replaced, says nothing of the
+        // daemon: reporting it would flash the offline notice over a live connection.
+        if (isDisposed || current !== socket) {
           return;
         }
+        dispatch({ type: 'connection', isConnected: false });
         const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** attempt);
         attempt += 1;
         retryTimer = setTimeout(attempt >= ATTEMPTS_BEFORE_RESTART ? reconnectThroughShell : connect, delay);
