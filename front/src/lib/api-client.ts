@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { BrickEnabledInput, CatalogueDecision, Language, LanguageInput, PostMessageInput } from '@/lib/contract';
+import type { BrickEnabledInput, CatalogueDecision, DaemonHealth, Language, LanguageInput, PostMessageInput, ToolView } from '@/lib/contract';
 import { daemonFetch } from '@/lib/daemon-connection';
 
 /** A call the daemon answered with an error; `refusal` is the reason it gave, when it gave one in words. */
@@ -37,6 +37,22 @@ async function postJson(path: string, body?: unknown): Promise<void> {
   if (!response.ok) {
     throw new ApiError(path, response.status, await readRefusal(response));
   }
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  const response = await daemonFetch(path);
+  if (!response.ok) throw new ApiError(path, response.status, await readRefusal(response));
+  return (await response.json()) as T;
+}
+
+/** The version of Atlas the daemon runs. */
+export async function fetchVersion(): Promise<string> {
+  return (await getJson<DaemonHealth>('/api/health')).version;
+}
+
+/** The state of the tools of the machine, checked by the daemon on each call: it may take a few seconds. */
+export function fetchTools(): Promise<ToolView[]> {
+  return getJson<ToolView[]>('/api/tools');
 }
 
 export function sendOrchestratorMessage(input: PostMessageInput): Promise<void> {

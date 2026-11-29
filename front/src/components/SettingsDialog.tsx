@@ -1,39 +1,60 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState, type ReactElement } from 'react';
-import { cn } from 'cn';
-import { refusalOf, setBrickEnabled } from '@/lib/api-client';
-import { useBricks } from '@/hooks/use-bricks';
+import { useRef, useState, type ReactElement } from 'react';
+import type { ToolView } from '@/lib/contract';
+import { fetchTools, fetchVersion } from '@/lib/api-client';
+import { useMediaQuery } from '@/hooks/use-media-query';
 import { useMessages } from '@/hooks/use-messages';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { SettingsBricks } from './SettingsBricks';
+import { SettingsGeneral } from './SettingsGeneral';
+import { SettingsTools, type ToolsCheck } from './SettingsTools';
 import { StrokeIcon } from './StrokeIcon';
 
-/** The settings of the factory, opened from the header: for now, the bricks in service. */
+type SettingsTab = 'general' | 'bricks' | 'tools';
+const TABS: readonly SettingsTab[] = ['general', 'bricks', 'tools'];
+
+/** The settings of the factory, opened from the header: language and theme, bricks in service, tools of the machine. */
 export function SettingsDialog(): ReactElement {
   const messages = useMessages();
   const text = messages.settings;
-  const bricks = useBricks();
-  /** The refusal of the last change, on the row of the brick it was about. */
-  const [failure, setFailure] = useState<{ brickId: string; text: string } | null>(null);
-  const [pendingId, setPendingId] = useState<string | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const sorted = [...bricks].sort((left, right) => left.name.localeCompare(right.name, messages.locale));
+  // The tabs stand on the left once there is room for them, above the content on a narrow window.
+  const isWide = useMediaQuery('(min-width: 640px)');
+  const [tab, setTab] = useState<SettingsTab>('general');
+  /** The version the daemon gave; null until it answers, undefined when it could not. */
+  const [version, setVersion] = useState<string | null | undefined>(null);
+  const [check, setCheck] = useState<ToolsCheck>({ state: 'checking', tools: null });
+  /** Only the answer of the last check counts: an earlier one that comes back late is dropped. */
+  const lastCheck = useRef(0);
 
-  const toggle = (brickId: string, isEnabled: boolean): void => {
-    // A second change while one runs is ignored, not disabled: the switch keeps the focus.
-    if (pendingId !== null) return;
-    setFailure(null);
-    setPendingId(brickId);
-    setBrickEnabled(brickId, isEnabled)
-      // The snapshot the daemon sends after the change moves the switch.
-      .catch((cause: unknown) => setFailure({ brickId, text: refusalOf(cause) ?? text.failed }))
-      .finally(() => setPendingId(null));
+  const checkTools = (): void => {
+    const id = ++lastCheck.current;
+    setCheck((previous) => ({ state: 'checking', tools: previous.tools }));
+    fetchTools()
+      .then((tools: ToolView[]) => {
+        if (id === lastCheck.current) setCheck({ state: 'done', tools });
+      })
+      .catch(() => {
+        if (id === lastCheck.current) setCheck((previous) => ({ state: 'failed', tools: previous.tools }));
+      });
+  };
+
+  const open = (): void => {
+    fetchVersion()
+      .then(setVersion)
+      .catch(() => setVersion(undefined));
+    checkTools();
   };
 
   return (
-    <Dialog onOpenChange={() => setFailure(null)}>
+    <Dialog
+      onOpenChange={(isOpen) => {
+        if (isOpen) open();
+        else setTab('general');
+      }}
+    >
       <DialogTrigger asChild>
         <button
           type="button"
@@ -49,72 +70,44 @@ export function SettingsDialog(): ReactElement {
         </button>
       </DialogTrigger>
       {/* The close button of the dialog is drawn here: the one shadcn ships only speaks English. */}
-      <DialogContent showCloseButton={false} className="flex max-h-[min(640px,85dvh)] flex-col gap-0 p-0 sm:max-w-[560px]">
-        <DialogHeader className="flex-row items-start justify-between gap-4 border-b border-line px-6 pb-4 pt-6">
-          <div className="flex flex-col gap-2">
-            <DialogTitle>{text.title}</DialogTitle>
-            <DialogDescription>{text.description}</DialogDescription>
-          </div>
+      <DialogContent showCloseButton={false} className="flex h-[min(600px,85dvh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px]">
+        <DialogHeader className="flex-row items-center justify-between gap-4 space-y-0 border-b border-line py-3 pl-6 pr-3 text-left">
+          <DialogTitle>{text.title}</DialogTitle>
+          <DialogDescription className="sr-only">{text.description}</DialogDescription>
           <DialogClose
             aria-label={text.close}
-            className="-mr-2 -mt-2 flex size-9 flex-none items-center justify-center rounded-full text-subtle transition-colors hover:bg-secondary hover:text-foreground"
+            className="flex size-9 flex-none items-center justify-center rounded-full text-subtle transition-colors hover:bg-secondary hover:text-foreground"
           >
             <StrokeIcon size={14} strokeWidth={1.4} strokeLinecap="round">
               <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
             </StrokeIcon>
           </DialogClose>
         </DialogHeader>
-        <section aria-labelledby="settings-bricks" className="flex min-h-0 flex-col">
-          <div className="border-b border-line px-6 pb-3 pt-4">
-            <h3 id="settings-bricks" className="m-0 text-sm font-semibold">
-              {text.bricks}
-            </h3>
-            <p className="m-0 mt-1 text-xs text-muted-foreground">{text.bricksHint}</p>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => setTab(value as SettingsTab)}
+          orientation={isWide ? 'vertical' : 'horizontal'}
+          className="min-h-0 flex-1 gap-0"
+        >
+          <div className="flex-none border-b border-line bg-secondary/50 p-2 sm:w-44 sm:border-b-0 sm:border-r sm:p-3">
+            <TabsList aria-label={text.sections} className="w-full gap-0.5 bg-transparent p-0">
+              {TABS.map((value) => (
+                <TabsTrigger key={value} value={value} className="h-8 px-3 text-[13px] sm:flex-none">
+                  {text.tabs[value]}
+                </TabsTrigger>
+              ))}
+            </TabsList>
           </div>
-          <ul className="m-0 min-h-0 list-none divide-y divide-line overflow-y-auto px-6 pb-4 pt-0">
-            {sorted.map((brick) => {
-              const switchId = `brick-${brick.id}`;
-              const errorId = `${switchId}-error`;
-              const isExpanded = expandedId === brick.id;
-              const error = failure?.brickId === brick.id ? failure.text : null;
-              return (
-                <li key={brick.id} className="flex items-start gap-4 py-3">
-                  <div className={cn('flex min-w-0 flex-1 flex-col gap-0.5', brick.isDisabled && 'opacity-60')}>
-                    <label htmlFor={switchId} className="flex flex-wrap items-baseline gap-x-2 text-[13px] font-medium">
-                      {brick.name}
-                      <span className="font-mono text-[11px] font-normal text-muted-foreground">{brick.id}</span>
-                      {brick.isWatch && (
-                        <span className="rounded-[5px] bg-secondary px-1.5 py-px text-[11px] font-normal leading-4 text-subtle">{text.runByAtlas}</span>
-                      )}
-                    </label>
-                    <p className={cn('m-0 text-xs text-muted-foreground', !isExpanded && 'line-clamp-2')}>{brick.description}</p>
-                    <button
-                      type="button"
-                      aria-expanded={isExpanded}
-                      onClick={() => setExpandedId(isExpanded ? null : brick.id)}
-                      className="self-start text-xs font-medium text-subtle underline-offset-2 hover:text-foreground hover:underline"
-                    >
-                      {isExpanded ? text.less : text.more}
-                    </button>
-                    {error !== null && (
-                      <p id={errorId} role="alert" className="m-0 mt-1 text-xs text-blocked-text">
-                        {error}
-                      </p>
-                    )}
-                  </div>
-                  <Switch
-                    id={switchId}
-                    checked={!brick.isDisabled}
-                    aria-busy={pendingId === brick.id || undefined}
-                    aria-describedby={error !== null ? errorId : undefined}
-                    onCheckedChange={(isChecked) => toggle(brick.id, isChecked)}
-                    className="mt-0.5 data-[state=unchecked]:bg-muted-foreground/45"
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+          <TabsContent value="general" className="min-h-0 overflow-y-auto">
+            <SettingsGeneral version={version} />
+          </TabsContent>
+          <TabsContent value="bricks" className="flex min-h-0 flex-col">
+            <SettingsBricks />
+          </TabsContent>
+          <TabsContent value="tools" className="min-h-0 overflow-y-auto">
+            <SettingsTools check={check} onCheck={checkTools} />
+          </TabsContent>
+        </Tabs>
       </DialogContent>
     </Dialog>
   );

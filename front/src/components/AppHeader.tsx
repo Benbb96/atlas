@@ -8,9 +8,7 @@ import { useMessages } from '@/hooks/use-messages';
 import { AtlasLogo } from './AtlasLogo';
 import { FilterPills } from './FilterPills';
 import { KeepAwakeIndicator } from './KeepAwakeIndicator';
-import { LanguageToggle } from './LanguageToggle';
 import { SettingsDialog } from './SettingsDialog';
-import { ThemeToggle } from './ThemeToggle';
 
 interface AppHeaderProps {
   agents: readonly AgentView[];
@@ -27,8 +25,6 @@ export function AppHeader({ agents, activeFilter, isOffline, isKeepingAwake, sho
     <header className="flex min-h-14 flex-none flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-2 sm:px-8 lg:h-14 lg:pr-4 lg:flex-nowrap lg:py-0">
       <div className="flex min-w-fit flex-1 items-center gap-2.5">
         <AtlasLogo />
-        <LanguageToggle />
-        <ThemeToggle />
         <SettingsDialog />
         {isKeepingAwake && <KeepAwakeIndicator />}
         {isOffline && (
