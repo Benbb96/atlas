@@ -112,6 +112,23 @@ pub struct AgentStepView {
     /// Milliseconds spent waiting for the master during the step.
     pub wait_ms: i64,
     pub usage: Option<StepUsage>,
+    /// Tools called during the step, its subagents included; none until the step is closed.
+    pub tool_calls: Option<u32>,
+    /// Review steps: findings at the threshold reported by the pass.
+    pub findings: Option<u32>,
+    /// What the step delivered: the fields its brick asks of `complete_step`, in the brick's
+    /// order. The report is left out, sent apart as the agent's report.
+    pub delivered: Vec<StepField>,
+}
+
+/// One field a step handed over as it closed.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepField {
+    pub name: String,
+    /// Markdown, written by the agent.
+    pub text: String,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -334,6 +351,8 @@ pub struct Snapshot {
     pub messages: Vec<ChatMessage>,
     /// True while the orchestrator is thinking, so a client that connects mid-run shows it.
     pub orchestrator_busy: bool,
+    /// True while `caffeinate` keeps the machine awake for the agents still in their workflow.
+    pub is_keeping_awake: bool,
 }
 
 /// Body of `POST /api/language`: the language the master picks for the whole factory.
@@ -364,6 +383,12 @@ pub enum ServerEvent {
     },
     Orchestrator {
         busy: bool,
+    },
+    /// `caffeinate` started or stopped keeping the machine awake.
+    #[serde(rename = "keepingAwake")]
+    KeepingAwake {
+        #[serde(rename = "isKeepingAwake")]
+        is_keeping_awake: bool,
     },
     /// The master started a new conversation: the client empties the chat thread.
     Reset,
@@ -834,6 +859,7 @@ mod tests {
             cache_read_tokens: 5600,
             cache_write_tokens: 78,
         });
+        record.steps[0].tool_calls = Some(42);
         record.steps[0]
             .output
             .get_or_insert_default()
@@ -890,6 +916,7 @@ mod tests {
             agents: vec![agent.clone()],
             messages: vec![message.clone(), plain],
             orchestrator_busy: true,
+            is_keeping_awake: true,
         };
         let sample = json!({
             "health": DaemonHealth { name: DAEMON_NAME, version: "0.1.0" },
@@ -939,6 +966,7 @@ mod tests {
                 ServerEvent::Archived { agent_id: agent.id.clone() },
                 ServerEvent::Message { message: Box::new(message) },
                 ServerEvent::Orchestrator { busy: false },
+                ServerEvent::KeepingAwake { is_keeping_awake: true },
                 ServerEvent::Reset,
             ],
             "terminalEvents": [
@@ -985,6 +1013,7 @@ mod tests {
             declare::<AgentStatus>(&config),
             declare::<StepState>(&config),
             declare::<StepUsage>(&config),
+            declare::<StepField>(&config),
             declare::<AgentStepView>(&config),
             declare::<AgentReport>(&config),
             declare::<AgentView>(&config),

@@ -35,6 +35,7 @@ pub(crate) fn step(id: &str, brick_id: &str, name: &str, state: StepState, model
         ended_at: None,
         wait_ms: 0,
         usage: None,
+        tool_calls: None,
         output: None,
         session_id: None,
         head_sha: None,

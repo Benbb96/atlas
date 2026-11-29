@@ -7,6 +7,7 @@ import type { FilterKey } from '@/lib/filters';
 import { useMessages } from '@/hooks/use-messages';
 import { AtlasLogo } from './AtlasLogo';
 import { FilterPills } from './FilterPills';
+import { KeepAwakeIndicator } from './KeepAwakeIndicator';
 import { LanguageToggle } from './LanguageToggle';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -14,11 +15,12 @@ interface AppHeaderProps {
   agents: readonly AgentView[];
   activeFilter: FilterKey;
   isOffline: boolean;
+  isKeepingAwake: boolean;
   showFilters: boolean;
   onFilterChange: (filter: FilterKey) => void;
 }
 
-export function AppHeader({ agents, activeFilter, isOffline, showFilters, onFilterChange }: AppHeaderProps): ReactElement {
+export function AppHeader({ agents, activeFilter, isOffline, isKeepingAwake, showFilters, onFilterChange }: AppHeaderProps): ReactElement {
   const messages = useMessages();
   return (
     <header className="flex min-h-14 flex-none flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-2 sm:px-8 lg:h-14 lg:pr-4 lg:flex-nowrap lg:py-0">
@@ -26,6 +28,7 @@ export function AppHeader({ agents, activeFilter, isOffline, showFilters, onFilt
       <div className="flex min-w-fit flex-1 items-center gap-2.5">
         <AtlasLogo />
         <LanguageToggle />
+        {isKeepingAwake && <KeepAwakeIndicator />}
         {isOffline && (
           <span role="status" className="text-[13px] text-blocked-text">
             {messages.board.offline}

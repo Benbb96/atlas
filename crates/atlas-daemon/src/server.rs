@@ -244,6 +244,7 @@ fn snapshot(state: &ServerDeps) -> Result<Snapshot> {
         agents: state.service.views()?,
         messages: state.orchestrator.conversation()?,
         orchestrator_busy: state.orchestrator.is_busy(),
+        is_keeping_awake: state.service.is_keeping_awake(),
     })
 }
 
@@ -422,7 +423,7 @@ pub fn hook_output(service: &AgentService, event: &str, agent_id: &str, payload:
     let context = |event_name: &str, context: String| json!({ "hookSpecificOutput": { "hookEventName": event_name, "additionalContext": context } });
     Ok(match event {
         "stop" => service
-            .on_stop(agent_id)?
+            .on_stop(agent_id, payload)?
             .map(|reason| json!({ "decision": "block", "reason": reason })),
         "notification" => {
             service.on_idle(agent_id)?;
@@ -551,6 +552,7 @@ fn to_server_event(event: Event) -> Option<ServerEvent> {
         Event::Archived(agent_id) => ServerEvent::Archived { agent_id },
         Event::Message(message) => ServerEvent::Message { message },
         Event::Busy(busy) => ServerEvent::Orchestrator { busy },
+        Event::KeepingAwake(is_keeping_awake) => ServerEvent::KeepingAwake { is_keeping_awake },
         Event::Reset => ServerEvent::Reset,
     })
 }

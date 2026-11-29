@@ -197,8 +197,8 @@ fn default_base_branch(repo_root: &str) -> Result<String, WorkspaceError> {
 ///   branch from the remote when it only exists there;
 /// - `is_detached`: a new worktree with no branch, at the base;
 /// - nothing: the worktree where `new_branch` is already checked out, else a new worktree on it,
-///   started from `origin/<base_branch>` freshly fetched, from the local base when there is no
-///   remote, or from the branch checked out.
+///   started from `origin/<base>` freshly fetched, from the local base when there is no remote;
+///   the base is `base_branch`, else the branch checked out in the main working tree.
 pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, WorkspaceError> {
     let repo_path = request.repo_path.as_str();
     let named = [request.branch.as_deref(), request.base_branch.as_deref()];
@@ -322,21 +322,18 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
         return Ok(created(branch));
     }
 
-    let start_point = request.base_branch.as_ref().map(|base| {
-        // Offline, what origin held at the last fetch is still closer to it than a local branch
-        // nobody pulls.
-        if git(repo_path, &["fetch", "--quiet", "origin", base]).is_ok()
-            || ref_exists(repo_path, &format!("refs/remotes/origin/{base}"))
-        {
-            format!("origin/{base}")
-        } else {
-            base.clone()
-        }
-    });
+    // The base deduced from the main folder is fetched like a named one: a local branch nobody
+    // pulls would start the work far behind origin. Offline, what origin held at the last fetch is
+    // still closer to it. A fetch that succeeds proves nothing: a bare clone keeps no
+    // remote-tracking branch.
+    let _ = git(repo_path, &["fetch", "--quiet", "origin", &base_branch]);
+    let start_point = if ref_exists(repo_path, &format!("refs/remotes/origin/{base_branch}")) {
+        format!("origin/{base_branch}")
+    } else {
+        base_branch.clone()
+    };
     if request.is_detached {
-        let mut args = vec!["worktree", "add", "--detach", new_path];
-        args.extend(start_point.as_deref());
-        git(repo_path, &args)?;
+        git(repo_path, &["worktree", "add", "--detach", new_path, &start_point])?;
         return Ok(created(""));
     }
     if let Some(open) = open_worktree(&request.new_branch)? {
@@ -346,9 +343,18 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
         git(repo_path, &["worktree", "add", new_path, &request.new_branch])?;
     } else {
         // Never tracking the base: a push without a refspec would otherwise land on origin/<base>.
-        let mut args = vec!["worktree", "add", "--no-track", "-b", &request.new_branch, new_path];
-        args.extend(start_point.as_deref());
-        git(repo_path, &args)?;
+        git(
+            repo_path,
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-b",
+                &request.new_branch,
+                new_path,
+                &start_point,
+            ],
+        )?;
         mark_created(repo_path, &request.new_branch);
     }
     Ok(created(&request.new_branch))
@@ -594,6 +600,20 @@ mod tests {
         // The local main is one commit behind: the work starts from what origin holds now.
         assert_eq!(head_commit(&workspace.path), Some(ahead));
         assert_ne!(head_commit(root.to_str().expect("utf8")), head_commit(&workspace.path));
+    }
+
+    #[test]
+    fn starts_new_work_from_origin_when_the_base_is_the_branch_checked_out() {
+        let (_dir, root, ahead) = repository_with_origin();
+        let workspace = prepare_workspace(&request(&root, "wt")).expect("workspace");
+        assert_eq!(workspace.base_branch, "main");
+        assert_eq!(head_commit(&workspace.path), Some(ahead.clone()));
+        let detached = prepare_workspace(&WorkspaceRequest {
+            is_detached: true,
+            ..request(&root, "detached")
+        })
+        .expect("detached workspace");
+        assert_eq!(head_commit(&detached.path), Some(ahead));
     }
 
     #[test]

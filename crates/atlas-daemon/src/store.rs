@@ -44,6 +44,8 @@ pub struct StepRecord {
     pub ended_at: Option<String>,
     pub wait_ms: i64,
     pub usage: Option<StepUsage>,
+    /// Tools the step's session and its subagents called, read with the usage.
+    pub tool_calls: Option<u32>,
     /// Fields handed to `complete_step`: the step's section of the agent's file.
     pub output: Option<StepOutput>,
     /// Session the step last ran in.
@@ -113,6 +115,11 @@ impl AgentRecord {
         self.steps.iter().find(|step| step.state == StepState::Current)
     }
 
+    /// Its workflow over, its session reopened for a task or a question: it works without a step.
+    pub fn is_reopened(&self) -> bool {
+        self.status != AgentStatus::Done && self.current_step().is_none()
+    }
+
     pub fn upcoming_steps(&self) -> impl Iterator<Item = &StepRecord> {
         self.steps.iter().filter(|step| step.state == StepState::Upcoming)
     }
@@ -163,6 +170,7 @@ pub struct StepPatch {
     pub ended_at: Option<Option<String>>,
     pub wait_ms: Option<i64>,
     pub usage: Option<Option<StepUsage>>,
+    pub tool_calls: Option<Option<u32>>,
     pub output: Option<Option<StepOutput>>,
     pub session_id: Option<Option<String>>,
     pub head_sha: Option<Option<String>>,
@@ -547,6 +555,12 @@ impl Store {
         }
         if let Some(value) = patch.head_sha {
             set("head_sha = ?", text(value));
+        }
+        if let Some(value) = patch.tool_calls {
+            set(
+                "tool_calls = ?",
+                value.map_or(Value::Null, |tool_calls| Value::Integer(tool_calls.into())),
+            );
         }
         if let Some(value) = patch.findings {
             set(

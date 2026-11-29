@@ -3,6 +3,8 @@
 
 //! What Claude Code's hooks report about an agent's session, and what Atlas answers.
 
+use serde_json::Value;
+
 use crate::clock::elapsed_ms;
 use crate::contract::AgentStatus;
 use crate::error::Result;
@@ -43,16 +45,35 @@ impl AgentService {
             }
         }
         let agent = self.store().require_agent(agent_id)?;
-        if matches!(agent.status, AgentStatus::Waiting | AgentStatus::Blocked) {
-            self.update(agent_id, self.back_to_work_patch(&agent))?;
+        match agent.status {
+            AgentStatus::Waiting | AgentStatus::Blocked => {
+                self.update(agent_id, self.back_to_work_patch(&agent))?;
+            }
+            // Asked something once its work is delivered: at work again until its turn ends.
+            AgentStatus::Done => {
+                self.update(agent_id, Self::working_patch())?;
+            }
+            AgentStatus::Working => {}
         }
         Ok(())
     }
 
     /// Stop hook: an agent with work left is sent back to `next_step`. Capped so a confused agent
-    /// cannot loop forever. Returns the reason the stop is refused, none when the agent may stop.
-    pub fn on_stop(&self, agent_id: &str) -> Result<Option<&'static str>> {
+    /// cannot loop forever. An agent that ends its turn to wait for its subagents or a background
+    /// command is woken when they finish: sent back, it would only poll them, at a cost in tokens,
+    /// and the `next_step` it calls would give it its chances back each time. Returns the reason
+    /// the stop is refused, none when the agent may stop.
+    pub fn on_stop(&self, agent_id: &str, payload: &Value) -> Result<Option<&'static str>> {
         let agent = self.store().require_agent(agent_id)?;
+        // Woken again by its background tasks, the agent stays as it is until they are done.
+        if has_background_work(payload) {
+            return Ok(None);
+        }
+        // A reopened agent has no step to go back to: the turn it ends was all it was asked.
+        if agent.is_reopened() {
+            self.delivered_again(agent_id)?;
+            return Ok(None);
+        }
         if agent.status != AgentStatus::Working || agent.stop_blocks >= MAX_STOP_BLOCKS {
             return Ok(None);
         }
@@ -134,4 +155,22 @@ impl AgentService {
         }));
         Ok(())
     }
+}
+
+/// Whether the Stop payload lists a background task still running. Claude Code names
+/// `background_tasks` the subagents, commands and monitors that will wake the session again; a
+/// task with a final status no longer will.
+fn has_background_work(payload: &Value) -> bool {
+    const FINISHED: [&str; 5] = ["completed", "failed", "killed", "stopped", "cancelled"];
+    payload
+        .get("background_tasks")
+        .and_then(Value::as_array)
+        .is_some_and(|tasks| {
+            tasks.iter().any(|task| {
+                !task
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| FINISHED.contains(&status))
+            })
+        })
 }

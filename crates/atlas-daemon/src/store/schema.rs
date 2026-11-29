@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS agent_steps (
   output_tokens INTEGER,
   cache_read_tokens INTEGER,
   cache_write_tokens INTEGER,
+  tool_calls INTEGER,
   output TEXT,
   session_id TEXT,
   head_sha TEXT,
@@ -265,6 +266,7 @@ pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
     add_column(db, "messages", "actions", "TEXT")?;
     add_column(db, "repos", "notes", "TEXT NOT NULL DEFAULT '[]'")?;
     add_column(db, "repos", "setup", "TEXT")?;
+    add_column(db, "agent_steps", "tool_calls", "INTEGER")?;
     if add_column(db, "sessions", "group_id", "TEXT NOT NULL DEFAULT ''")? {
         // Sessions of the single workflow: authors kept one session, reviewers a fresh one per pass.
         db.execute_batch("UPDATE sessions SET group_id = CASE role WHEN 'reviewer' THEN 'review' ELSE 'build' END")?;

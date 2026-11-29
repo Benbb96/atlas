@@ -10,7 +10,7 @@ use rusqlite::Row;
 
 use crate::contract::{
     AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, MessageAction, MessageKind, MessageRole,
-    REPORT_FIELD, RepoView, SessionView, StepState, StepUsage,
+    REPORT_FIELD, RepoView, SessionView, StepField, StepState, StepUsage,
 };
 
 use super::{AgentRecord, ExtraWorkspace, StepRecord};
@@ -50,6 +50,7 @@ pub(super) fn to_step(row: &Row<'_>) -> rusqlite::Result<StepRecord> {
         ended_at: row.get("ended_at")?,
         wait_ms: row.get("wait_ms")?,
         usage,
+        tool_calls: row.get("tool_calls")?,
         output: output.map(|source| json_column("output", &source)).transpose()?,
         session_id: row.get("session_id")?,
         head_sha: row.get("head_sha")?,
@@ -172,6 +173,18 @@ fn to_step_view(step: &StepRecord) -> AgentStepView {
         ended_at: step.ended_at.clone(),
         wait_ms: step.wait_ms,
         usage: step.usage,
+        tool_calls: step.tool_calls,
+        findings: step.findings,
+        delivered: step
+            .output
+            .iter()
+            .flatten()
+            .filter(|(name, _)| name.as_str() != REPORT_FIELD)
+            .map(|(name, text)| StepField {
+                name: name.clone(),
+                text: text.clone(),
+            })
+            .collect(),
     }
 }
 
