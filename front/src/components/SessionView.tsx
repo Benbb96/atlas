@@ -32,6 +32,7 @@ interface SessionViewProps {
 export function SessionView({ agent, agents, now, onBack, onOpenAgent }: SessionViewProps): ReactElement {
   const messages = useMessages();
   const [error, setError] = useState<string | null>(null);
+  const [isPending, setIsPending] = useState(false);
   /** The pane the master picked; until then, the report when the session is closed, else the terminal. */
   const [chosenPane, setChosenPane] = useState<Pane | null>(null);
   const stepName = currentStep(agent)?.name ?? null;
@@ -44,8 +45,12 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
 
   const run = (action: (agentId: string) => Promise<void>, failure: string): void => {
     setError(null);
-    // What the daemon refused says more than "it failed": the master reads why.
-    action(agent.id).catch((cause: unknown) => setError(refusalOf(cause) ?? failure));
+    // A second click while the first call runs would be refused, and shown as a failure of the first.
+    setIsPending(true);
+    action(agent.id)
+      // What the daemon refused says more than "it failed": the master reads why.
+      .catch((cause: unknown) => setError(refusalOf(cause) ?? failure))
+      .finally(() => setIsPending(false));
   };
 
   return (
@@ -86,7 +91,7 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
           <Button
             variant={hasLiveSession ? 'ghost' : 'default'}
             className={cn('h-11 px-3 text-[13px]', hasLiveSession ? 'font-normal' : 'font-medium')}
-            disabled={hasLiveSession}
+            disabled={hasLiveSession || isPending}
             onClick={() => run(resumeAgent, messages.session.resumeFailed)}
           >
             {messages.session.resume}
@@ -94,7 +99,7 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
           <Button
             variant="ghost"
             className={HEADER_ACTION_CLASS}
-            disabled={!hasLiveSession}
+            disabled={!hasLiveSession || isPending}
             onClick={() => run(closeAgent, messages.session.closeFailed)}
           >
             {messages.session.close}

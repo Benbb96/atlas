@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AgentView } from '@/lib/contract';
 import { makeAgent } from '@/test/fixtures';
 import { SessionView } from './SessionView';
@@ -29,6 +29,22 @@ describe('SessionView', () => {
     expect(screen.getByText(/Session fermée/)).toBeDefined();
     fireEvent.click(screen.getByRole('tab', { name: 'Rapport' }));
     expect(screen.getByRole('heading', { name: 'Conclusion' })).toBeDefined();
+  });
+
+  it('sends a single resume while the first one runs, then allows another', async () => {
+    let answer: (response: { ok: boolean; status: number }) => void = () => undefined;
+    const fetchMock = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+    vi.stubGlobal('fetch', fetchMock);
+    renderView(makeAgent({ liveSessionId: null, report: null }));
+    const resume = screen.getByRole('button', { name: 'Relancer' }) as HTMLButtonElement;
+    fireEvent.click(resume);
+    fireEvent.click(resume);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(resume.disabled).toBe(true);
+    answer({ ok: true, status: 204 });
+    await waitFor(() => expect(resume.disabled).toBe(false));
+    expect(screen.queryByRole('alert')).toBeNull();
+    vi.unstubAllGlobals();
   });
 
   it('shows no tabs when the agent wrote no report', () => {
