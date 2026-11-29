@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::brick::{Brick, BrickApproval};
 use crate::claude::read_usage;
-use crate::clock::iso;
+use crate::clock::{elapsed_ms, iso};
 use crate::contract::{AgentStatus, MessageAction, MessageKind, StepOutput, StepState};
 use crate::error::{Error, Result, refuse};
 use crate::language::tr;
@@ -250,7 +250,14 @@ impl AgentService {
             StepPatch {
                 state: Some(StepState::Done),
                 ended_at: Some(Some(ended_at)),
-                wait_ms: Some(before.step_wait_ms),
+                // A step closed while the agent is still shown waiting counts that wait too.
+                wait_ms: Some(
+                    before.step_wait_ms
+                        + before
+                            .waiting_since
+                            .as_deref()
+                            .map_or(0, |since| elapsed_ms(since, self.now())),
+                ),
                 output: Some(Some(output)),
                 findings: Some(findings),
                 head_sha: Some(head_sha),

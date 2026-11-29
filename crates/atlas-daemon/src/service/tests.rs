@@ -1359,6 +1359,16 @@ mod waiting_for_the_master {
     }
 
     #[tokio::test]
+    async fn counts_the_wait_of_a_step_closed_while_the_agent_is_blocked() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        env.service.block(&agent.id, "accès manquant").expect("block");
+        env.clock.advance_minutes(4);
+        env.close_step(&agent.id).await;
+        assert_eq!(env.agent(&agent.id).steps[0].wait_ms, 4 * 60_000);
+    }
+
+    #[tokio::test]
     async fn does_not_mistake_the_prompt_atlas_starts_a_session_with_for_the_master_answering() {
         let env = Env::new();
         let agent = env.launch_default().await;
