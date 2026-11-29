@@ -16,6 +16,12 @@ const READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const LOG_FILE: &str = "daemon.log";
 /// Path of the daemon to start instead of the one shipped next to the shell, for development.
 const DAEMON_BINARY_VARIABLE: &str = "ATLAS_DAEMON_BIN";
+/// A login shell slower than this is left out: the daemon starts with the path the shell was given.
+#[cfg(unix)]
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Around the path a login shell prints, so what its startup files print themselves is left out.
+#[cfg(unix)]
+const PATH_MARKER: &str = "__ATLAS_PATH__";
 
 pub fn log_path(home: &Path) -> PathBuf {
     home.join(LOG_FILE)
@@ -40,6 +46,10 @@ pub fn spawn_detached(binary: &Path, home: &Path) -> io::Result<Child> {
     std::fs::create_dir_all(home)?;
     let log = OpenOptions::new().create(true).append(true).open(log_path(home))?;
     let mut command = Command::new(binary);
+    #[cfg(unix)]
+    if let Some(path) = login_shell_path() {
+        command.env("PATH", merged_path(&path, &std::env::var("PATH").unwrap_or_default()));
+    }
     command
         .env("ATLAS_HOME", home)
         .stdin(Stdio::null())
@@ -71,6 +81,53 @@ pub fn spawn_detached(binary: &Path, home: &Path) -> io::Result<Child> {
     command
         .spawn()
         .map_err(|error| io::Error::new(error.kind(), format!("{} : {error}", binary.display())))
+}
+
+/// The path of the master's interactive login shell. Started from the Finder or a desktop menu, the
+/// shell gets the bare path of the session (`/usr/bin:/bin:...`), where neither Claude Code nor the
+/// forge CLIs are, while the master's terminal finds them.
+#[cfg(unix)]
+fn login_shell_path() -> Option<String> {
+    let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty())?;
+    let script = format!("printf '%s' \"{PATH_MARKER}$PATH{PATH_MARKER}\"");
+    let mut child = Command::new(shell)
+        .args(["-i", "-l", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + LOGIN_SHELL_TIMEOUT;
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut output = String::new();
+    io::Read::read_to_string(&mut child.stdout.take()?, &mut output).ok()?;
+    path_between_markers(&output)
+}
+
+#[cfg(unix)]
+fn path_between_markers(output: &str) -> Option<String> {
+    let (_, rest) = output.split_once(PATH_MARKER)?;
+    let (path, _) = rest.split_once(PATH_MARKER)?;
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
+/// The login shell's entries first, then those of `current` it lacks.
+#[cfg(unix)]
+fn merged_path(login: &str, current: &str) -> String {
+    let mut entries: Vec<&str> = Vec::new();
+    for entry in login.split(':').chain(current.split(':')) {
+        if !entry.is_empty() && !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    entries.join(":")
 }
 
 /// Waits for the daemon to answer; false when `daemon` died or `timeout` passed first.
@@ -179,6 +236,22 @@ mod tests {
             std::fs::read_to_string(log_path(&workspace)).expect("log"),
             format!("home={}\n", workspace.display())
         );
+    }
+
+    #[test]
+    fn keeps_the_login_path_first_and_the_entries_it_lacks() {
+        assert_eq!(
+            merged_path("/opt/homebrew/bin:/usr/bin", "/usr/bin:/bin:"),
+            "/opt/homebrew/bin:/usr/bin:/bin"
+        );
+    }
+
+    #[test]
+    fn reads_the_path_between_the_markers_only() {
+        let output = format!("welcome\n{PATH_MARKER}/a:/b{PATH_MARKER}bye");
+        assert_eq!(path_between_markers(&output).as_deref(), Some("/a:/b"));
+        assert_eq!(path_between_markers("no marker"), None);
+        assert_eq!(path_between_markers(&format!("{PATH_MARKER}{PATH_MARKER}")), None);
     }
 
     #[test]
