@@ -287,6 +287,29 @@ fn workspaces_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<ExtraW
         .collect()
 }
 
+/// A row this version cannot read, such as one a newer version wrote, is left out and logged:
+/// failing the whole list would take the board down with it.
+fn skip_unreadable<T>(row: rusqlite::Result<T>, kind: &str, id: &str) -> rusqlite::Result<Option<T>> {
+    match row {
+        Ok(value) => Ok(Some(value)),
+        Err(
+            error @ (rusqlite::Error::InvalidColumnName(_)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)),
+        ) => {
+            tracing::warn!(
+                "{}",
+                tr!(
+                    "{kind} {id} illisible, laissé de côté : {error}",
+                    "{kind} {id} unreadable, left out: {error}"
+                )
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn agent_of(db: &Connection, id: &str) -> rusqlite::Result<Option<AgentRecord>> {
     let steps = steps_of(db, id)?;
     let workspaces = workspaces_of(db, id)?;
@@ -422,7 +445,9 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         let mut agents = Vec::with_capacity(ids.len());
         for id in ids {
-            agents.extend(agent_of(&db, &id)?);
+            if let Some(agent) = skip_unreadable(agent_of(&db, &id), "agent", &id)? {
+                agents.extend(agent);
+            }
         }
         Ok(agents)
     }
@@ -736,9 +761,15 @@ impl Store {
                 "SELECT * FROM (SELECT *, rowid AS seq FROM messages WHERE created_at > ? ORDER BY created_at DESC, rowid DESC LIMIT ?)
                  ORDER BY created_at, seq",
             )?
-            .query_map(params![after.unwrap_or(""), DEFAULT_MESSAGE_LIMIT], to_message)?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(messages)
+            .query_map(params![after.unwrap_or(""), DEFAULT_MESSAGE_LIMIT], |row| {
+                Ok((row.get::<_, String>("id")?, to_message(row)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut readable = Vec::with_capacity(messages.len());
+        for (id, message) in messages {
+            readable.extend(skip_unreadable(message, "message", &id)?);
+        }
+        Ok(readable)
     }
 
     pub fn add_broadcast(&self, text: &str) -> Result<String> {

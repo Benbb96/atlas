@@ -437,3 +437,39 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
     let reopened = Store::open(&path, TestClock::new().clock()).expect("reopen");
     assert_eq!(reopened.require_agent("a1").expect("agent").steps.len(), 6);
 }
+
+#[test]
+fn leaves_out_a_row_it_cannot_read_instead_of_failing_the_list() {
+    let (store, _) = store();
+    let kept = store.create_agent(&new_agent("SHOP-1", workflow())).expect("kept");
+    let unreadable = store
+        .create_agent(&new_agent("SHOP-2", workflow()))
+        .expect("unreadable");
+    store
+        .add_message(MessageRole::User, "lisible", None, MessageExtras::default())
+        .expect("readable");
+    store
+        .add_message(MessageRole::User, "illisible", None, MessageExtras::default())
+        .expect("unreadable");
+    {
+        let db = store.db();
+        db.execute("UPDATE agents SET status = 'dreaming' WHERE id = ?", [&unreadable.id])
+            .expect("status");
+        db.execute("UPDATE messages SET kind = 'hologram' WHERE text = 'illisible'", [])
+            .expect("kind");
+    }
+    let ids: Vec<String> = store
+        .list_agents(true)
+        .expect("agents")
+        .into_iter()
+        .map(|agent| agent.id)
+        .collect();
+    assert_eq!(ids, [kept.id]);
+    let texts: Vec<String> = store
+        .list_messages(None)
+        .expect("messages")
+        .into_iter()
+        .map(|message| message.text)
+        .collect();
+    assert_eq!(texts, ["lisible"]);
+}
