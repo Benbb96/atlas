@@ -914,6 +914,19 @@ mod mcp_servers {
             .call_tool(path, "archive_agent", json!({ "agentId": "ghost" }))
             .await;
         assert_eq!((ghost.as_str(), is_error), ("agent inconnu : ghost", true));
+        for (tool, arguments) in [
+            (
+                "set_workflow",
+                json!({ "agentId": "ghost", "steps": ["ship"], "reason": "x" }),
+            ),
+            (
+                "approve_step",
+                json!({ "agentId": "ghost", "approved": true, "reason": "x" }),
+            ),
+        ] {
+            let (refused, is_error) = factory.call_tool(path, tool, arguments).await;
+            assert_eq!((refused.as_str(), is_error), ("agent inconnu : ghost", true), "{tool}");
+        }
         let (told, _) = factory
             .call_tool(path, "broadcast", json!({ "text": "Pause à midi." }))
             .await;

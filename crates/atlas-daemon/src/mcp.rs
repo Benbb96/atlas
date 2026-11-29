@@ -345,6 +345,7 @@ async fn call_orchestrator_tool(service: &AgentService, store: &Store, tool: &st
         "approve_step" => {
             let input: ApproveStep = arguments(tool, input)?;
             required("reason", &input.reason)?;
+            require_agent(store, &input.agent_id)?;
             let agent = if input.approved {
                 service.approve_step(&input.agent_id, &input.reason, input.steps.as_deref())?
             } else {
@@ -355,6 +356,7 @@ async fn call_orchestrator_tool(service: &AgentService, store: &Store, tool: &st
         "set_workflow" => {
             let input: ChangeWorkflow = arguments(tool, input)?;
             required("reason", &input.reason)?;
+            require_agent(store, &input.agent_id)?;
             Ok(format!(
                 "Workflow changed. {}",
                 line(&service.set_workflow(&input.agent_id, &input.steps, &input.reason)?)
