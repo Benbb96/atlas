@@ -6,7 +6,7 @@
 //! Everything goes through the `git` command of the machine, so remotes, credentials and hooks
 //! behave as they do in the user's own terminal.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Runs `git -C <repo_path> <args>` and returns its trimmed standard output.
@@ -116,7 +116,8 @@ pub struct WorkspaceRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    /// Main working tree of the repository, even when `repo_path` is itself a linked worktree.
+    /// Main working tree of the repository, even when `repo_path` is itself a linked worktree; the
+    /// repository itself when it is bare.
     pub repo_root: String,
     /// Folder the work happens in.
     pub path: String,
@@ -173,16 +174,16 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
             branch: invalid.to_owned(),
         });
     }
-    let common_dir = git(repo_path, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    let repo_root = Path::new(&common_dir)
-        .parent()
-        .map(|parent| parent.to_string_lossy().into_owned())
-        .unwrap_or(common_dir);
     // A worktree whose folder was deleted by hand stays on git's list with its branch: forgotten
     // first, so the work never lands in a folder that is gone.
     let _ = git(repo_path, &["worktree", "prune"]);
     let worktrees = parse_worktree_list(&git(repo_path, &["worktree", "list", "--porcelain"])?);
     let main = worktrees.first();
+    // Git lists the main working tree first, or the repository itself when it is bare: the parent
+    // of the git folder is neither for a bare repository or a git folder kept apart.
+    let repo_root = main
+        .map(|entry| entry.path.clone())
+        .ok_or_else(|| WorkspaceError::Git("git worktree list : aucun dossier".to_owned()))?;
     let base_branch = match &request.base_branch {
         Some(base) => base.clone(),
         None => git(&repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])?,
@@ -338,6 +339,7 @@ pub fn head_commit(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");
@@ -426,6 +428,33 @@ mod tests {
         let second = prepare_workspace(&request(&root, "other")).expect("second");
         assert!(second.is_created && Path::new(&second.path).is_dir());
         assert_eq!(second.branch, first.branch);
+    }
+
+    #[test]
+    fn finds_the_root_and_base_of_a_bare_repository_holding_worktrees() {
+        let (_dir, root) = repository();
+        let base = root.parent().expect("parent").to_path_buf();
+        let bare = base.join("project.git");
+        run(
+            &base,
+            &[
+                "clone",
+                "--quiet",
+                "--bare",
+                root.to_str().expect("utf8"),
+                bare.to_str().expect("utf8"),
+            ],
+        );
+        let checkout = base.join("checkout");
+        run(
+            &bare,
+            &["worktree", "add", "--quiet", checkout.to_str().expect("utf8"), "main"],
+        );
+        let bare = PathBuf::from(run(&bare, &["rev-parse", "--path-format=absolute", "--git-dir"]));
+        let workspace = prepare_workspace(&request(&checkout, "wt")).expect("workspace");
+        assert_eq!(workspace.repo_root, bare.to_string_lossy());
+        assert_eq!(workspace.base_branch, "main");
+        assert!(workspace.is_created);
     }
 
     #[test]
