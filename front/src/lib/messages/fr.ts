@@ -18,6 +18,7 @@ export const fr = {
     blocked: { note: 'Bloqué', phrase: 'bloqué' },
     done: { note: 'Terminé', phrase: 'terminé' },
   },
+  card: { report: 'Rapport', reportAvailable: 'rapport disponible' },
   filters: {
     groupLabel: 'Filtrer les agents',
     all: 'Tous',

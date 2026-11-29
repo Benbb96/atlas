@@ -18,6 +18,7 @@ export const en: Messages = {
     blocked: { note: 'Blocked', phrase: 'blocked' },
     done: { note: 'Done', phrase: 'done' },
   },
+  card: { report: 'Report', reportAvailable: 'report available' },
   filters: {
     groupLabel: 'Filter agents',
     all: 'All',
