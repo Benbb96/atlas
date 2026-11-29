@@ -450,9 +450,13 @@ impl AgentService {
     }
 
     /// Types a message into the agent's session, as the master would: it is queued if the agent is
-    /// busy. Without an open session, the session reopens and gets the message as it starts.
+    /// busy. Without an open session, the session reopens and gets the message as it starts. An
+    /// agent waiting for an answer or held gets one: it is back to work, as when the master types.
     pub fn send_to_agent(&self, agent_id: &str, text: &str) -> Result<AgentRecord> {
-        let agent = self.store().require_agent(agent_id)?;
+        let mut agent = self.store().require_agent(agent_id)?;
+        if matches!(agent.status, AgentStatus::Waiting | AgentStatus::Blocked) {
+            agent = self.update(agent_id, self.back_to_work_patch(&agent))?;
+        }
         let Some(live) = self.live(agent_id) else {
             return self.resume(agent_id, Some(text.to_owned()));
         };

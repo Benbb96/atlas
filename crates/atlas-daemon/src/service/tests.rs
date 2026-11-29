@@ -1696,7 +1696,7 @@ mod sessions {
     }
 
     #[tokio::test]
-    async fn types_a_message_into_the_session_which_is_not_taken_for_the_master_answering() {
+    async fn types_a_message_into_the_session_which_answers_an_agent_waiting_for_one() {
         let env = Env::new();
         let agent = env.launch_default().await;
         env.service.ask_user(&agent.id, "Question").expect("ask");
@@ -1710,11 +1710,14 @@ mod sessions {
         env.service
             .on_user_prompt(&agent.id, Some("Le délai est de\n7 jours."))
             .expect("prompt");
-        assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
+        let answered = env.agent(&agent.id);
+        assert_eq!((answered.status, answered.waiting_since), (AgentStatus::Working, None));
 
         // Without an open session, the session reopens and gets the message as it starts, whole:
-        // a command line would cut it at its line break.
+        // a command line would cut it at its line break. The agent waiting for it is answered too.
+        env.service.ask_user(&agent.id, "Autre question").expect("ask");
         env.service.close(&agent.id).expect("close");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
         env.service
             .send_to_agent(&agent.id, "Reprends\nle \"plan\".")
             .expect("send");
@@ -1724,6 +1727,7 @@ mod sessions {
         );
         let brief = env.service.on_session_start(&agent.id).expect("brief");
         assert!(brief.ends_with("closed:\nReprends\nle \"plan\"."), "{brief}");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
     }
 
     #[tokio::test]
