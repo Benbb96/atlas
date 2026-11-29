@@ -152,11 +152,57 @@ jobs:
             } >> "$GITHUB_ENV"
           done
 
+      # Where the updates come from is not in the sources: it is merged into the configuration here,
+      # with the key that checks them, and only where this repository holds the key that signs them.
+      # A fork without it builds an application that looks for no update, rather than for these.
+      - name: Enable updates when the signing key is present
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PUBKEY: ${{ vars.ATLAS_UPDATE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY:-}" ] && [ -z "${PUBKEY:-}" ]; then
+            echo "No update signing key configured: this build will look for no update."
+            exit 0
+          fi
+          if [ -z "${SIGNING_KEY:-}" ] || [ -z "${PUBKEY:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY and the ATLAS_UPDATE_PUBKEY variable go together: refusing half of them" >&2
+            exit 1
+          fi
+          ENDPOINT="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+          # node rather than jq: it is set up on every runner of the matrix, the Windows ones included.
+          CONFIG=$(node -e 'const [endpoint, pubkey] = process.argv.slice(1);
+            console.log(JSON.stringify({ bundle: { createUpdaterArtifacts: true }, plugins: { updater: { endpoints: [endpoint], pubkey } } }));' \
+            "$ENDPOINT" "$PUBKEY")
+          echo "TAURI_CONFIG=$CONFIG" >> "$GITHUB_ENV"
+          echo "Updates enabled from $ENDPOINT"
+
       # The build command of the shell builds the front, then the daemon for the same target, and
       # hands it over as the sidecar.
       - name: Build
         run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
         working-directory: front
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      # Both macOS builds name their update archive Atlas.app.tar.gz: they would collide in the
+      # release. The signature covers the content, not the name.
+      - name: Name the macOS update archive after its architecture
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for archive in crates/target/"$TARGET"/release/bundle/macos/*.app.tar.gz; do
+            renamed="${archive%.app.tar.gz}_${VERSION}_${TARGET%%-*}.app.tar.gz"
+            mv "$archive" "$renamed"
+            if [ -f "$archive.sig" ]; then mv "$archive.sig" "$renamed.sig"; fi
+          done
 
       # An AppImage carries the libraries the app needs, and by inheriting LD_LIBRARY_PATH it
       # imposes them on every process it launches too. The daemon starts git and Claude Code as
@@ -168,15 +214,24 @@ jobs:
         if: startsWith(matrix.runner, 'ubuntu')
         shell: bash
         run: .github/scripts/strip-appimage-libs.sh "crates/target/${{ matrix.target }}/release/bundle/appimage"
+        env:
+          APP_VERSION: ${{ needs.verify.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: |
             crates/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            crates/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+            crates/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz.sig
             crates/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            crates/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe.sig
             crates/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            crates/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage.sig
             crates/target/${{ matrix.target }}/release/bundle/deb/*.deb
+            crates/target/${{ matrix.target }}/release/bundle/deb/*.deb.sig
           if-no-files-found: error
           retention-days: 1
 
@@ -188,9 +243,41 @@ jobs:
     if: ${{ github.event.inputs.linux_only != 'true' }}
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
+
+      # Signatures only exist when the builds had the signing key: without them the release ships
+      # no manifest, and the applications it holds look for no update anyway.
+      - name: Compose the update manifest
+        id: manifest
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          FILES='artifacts/bundle-*/**/*.dmg
+          artifacts/bundle-*/**/*-setup.exe
+          artifacts/bundle-*/**/*.AppImage
+          artifacts/bundle-*/**/*.deb'
+          if find artifacts -name '*.sig' | grep -q .; then
+            node .github/scripts/build-updater-manifest.mjs "$VERSION" "$TAG" artifacts artifacts/latest.json
+            FILES="$FILES
+          artifacts/latest.json
+          artifacts/bundle-*/**/*.sig
+          artifacts/bundle-*/**/*.app.tar.gz"
+          else
+            echo "No signed bundle: the release ships no update manifest."
+          fi
+          {
+            echo "files<<RELEASE_FILES_EOF"
+            echo "$FILES"
+            echo "RELEASE_FILES_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
@@ -201,8 +288,4 @@ jobs:
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          files: |
-            artifacts/bundle-*/**/*.dmg
-            artifacts/bundle-*/**/*-setup.exe
-            artifacts/bundle-*/**/*.AppImage
-            artifacts/bundle-*/**/*.deb
+          files: ${{ steps.manifest.outputs.files }}

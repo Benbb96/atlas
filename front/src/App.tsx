@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import type { BrickSummary } from '@/lib/contract';
 import { BOARD_HASH, agentHash } from '@/lib/route';
+import { startUpdateChecks } from '@/lib/update';
 import type { FilterKey } from '@/lib/filters';
 import { useAtlasStream } from '@/hooks/use-atlas-stream';
 import { BricksContext } from '@/hooks/use-bricks';
@@ -26,6 +27,7 @@ export function App(): ReactElement {
   const now = useNow();
   const [filter, setFilter] = useState<FilterKey>('all');
   const isOffline = useDelayedFlag(!isConnected, OFFLINE_NOTICE_DELAY_MS);
+  useEffect(startUpdateChecks, []);
 
   const openAgent = (agentId: string): void => {
     window.location.hash = agentHash(agentId);

@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod daemon;
+mod update;
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -123,20 +124,11 @@ fn show_factory(app: &AppHandle) {
     }
 }
 
-/// Stops the daemon, then quits. A daemon that would not stop keeps the shell open on the factory:
-/// quitting would tell the master that his agents stopped while they carry on.
-fn stop_daemon_and_quit(app: &AppHandle) {
+/// Stops the daemon of this machine and waits for it to be gone; the error says why it may still run.
+fn stop_daemon() -> Result<(), String> {
     let home = atlas_link::atlas_home();
-    // Without its port the daemon cannot be found, let alone stopped: quitting would leave its
-    // agents at work unseen.
-    let port = match atlas_link::configured_port(&home) {
-        Ok(port) => port,
-        Err(error) => {
-            eprintln!("[atlas] {error}");
-            show_factory(app);
-            return;
-        }
-    };
+    // Without its port the daemon cannot be found, let alone stopped.
+    let port = atlas_link::configured_port(&home).map_err(|error| error.to_string())?;
     if let Err(error) = atlas_link::stop(port, &home) {
         eprintln!(
             "[atlas] {}",
@@ -147,17 +139,30 @@ fn stop_daemon_and_quit(app: &AppHandle) {
         );
     }
     if atlas_link::is_running(port) && !daemon::wait_until_stopped(port, STOP_TIMEOUT) {
-        eprintln!(
-            "[atlas] {}",
-            tr!(
-                "le daemon répond encore sur le port {port} : l'interface reste ouverte",
-                "the daemon still answers on port {port}: the interface stays open"
-            )
-        );
-        show_factory(app);
-        return;
+        return Err(tr!(
+            "le daemon répond encore sur le port {port}",
+            "the daemon still answers on port {port}"
+        ));
     }
-    app.exit(0);
+    Ok(())
+}
+
+/// Stops the daemon, then quits. A daemon that would not stop keeps the shell open on the factory:
+/// quitting would tell the master that his agents stopped while they carry on.
+fn stop_daemon_and_quit(app: &AppHandle) {
+    match stop_daemon() {
+        Ok(()) => app.exit(0),
+        Err(error) => {
+            eprintln!(
+                "[atlas] {}",
+                tr!(
+                    "{error} : l'interface reste ouverte",
+                    "{error}: the interface stays open"
+                )
+            );
+            show_factory(app);
+        }
+    }
 }
 
 /// The items of the tray menu, kept so they can be worded again when the language changes.
@@ -227,12 +232,26 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 fn main() {
     // The language of the system until the page tells which one the factory speaks.
     atlas_i18n::set_current(Language::system());
-    let app = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let mut builder = tauri::Builder::default();
+    // A build the release job gave no source of updates runs without the plugin: it has nothing to
+    // check, and the plugin would refuse to start without its configuration.
+    let is_updatable = update::is_configured(context.config());
+    if is_updatable {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_factory(app)))
         // The page's context menu pastes through it: WebKit's own clipboard read asks for a second click.
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Startup(Mutex::new(())))
-        .invoke_handler(tauri::generate_handler![connect_to_daemon, set_language])
+        .manage(update::PendingUpdate::new(is_updatable))
+        .invoke_handler(tauri::generate_handler![
+            connect_to_daemon,
+            set_language,
+            update::check_for_update,
+            update::install_update
+        ])
         .setup(|app| {
             let window = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
                 .title("Atlas")
@@ -282,7 +301,7 @@ fn main() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Atlas could not start");
 
     app.run(|_app, _event| {

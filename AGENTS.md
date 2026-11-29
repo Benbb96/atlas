@@ -73,6 +73,14 @@ x86_64 and aarch64) and published as a GitHub release whose notes start with the
 tag. `.github/workflows/warm-cache.yml` runs the same compile on `main` so a tag build finds a
 Rust cache: its matrix must stay identical to the one of the release.
 
+The application updates itself (`crates/atlas-desktop/src/update.rs`), from a source that is not in
+the sources: when the repository holds the secret `TAURI_SIGNING_PRIVATE_KEY` (and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) and the variable `ATLAS_UPDATE_PUBKEY`, the release job merges
+the endpoint (`latest.json` of the latest release of this repository) and the public key into the
+configuration through `TAURI_CONFIG`, signs the bundles and publishes the manifest. Without them, as
+in a fork, the build looks for no update. The manifest carries no notes: the application links to
+the page of the release.
+
 ## Never touch the real factory
 
 `pnpm dev`, `pnpm build`, `cargo run -p atlas-daemon` and the application work on the real

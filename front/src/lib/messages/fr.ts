@@ -93,6 +93,25 @@ export const fr = {
     keepingAwake: 'Machine maintenue éveillée',
     keepingAwakeHint: "Atlas empêche la mise en veille tant qu'un agent est encore dans son workflow (caffeinate).",
   },
+  update: {
+    label: 'Mise à jour',
+    banner: (version: string) => `${version} disponible`,
+    bannerAction: 'Mettre à jour',
+    downloading: (percent: number | null) => (percent === null ? 'Téléchargement...' : `Téléchargement ${percent} %`),
+    restarting: 'Redémarrage...',
+    disabled: "Cette version d'Atlas ne reçoit pas de mises à jour.",
+    schedule: 'Atlas cherche une nouvelle version au démarrage, puis toutes les six heures.',
+    upToDate: (time: string) => `Atlas est à jour. Dernière vérification à ${time}.`,
+    checking: 'Recherche en cours...',
+    available: (version: string) => `Atlas ${version} est disponible.`,
+    whatsNew: 'Voir les nouveautés',
+    check: 'Rechercher',
+    install: 'Installer et redémarrer',
+    agentsStopped: (count: number) =>
+      count === 1
+        ? "L'agent au travail sera arrêté ; vous pourrez le reprendre après le redémarrage."
+        : `Les ${count} agents au travail seront arrêtés ; vous pourrez les reprendre après le redémarrage.`,
+  },
   feature: {
     label: (title: string) => `Feature ${title}`,
     progress: (done: number, total: number) => `${done} sur ${total} ${done > 1 ? 'terminés' : 'terminé'}`,

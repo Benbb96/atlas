@@ -3,11 +3,15 @@
 
 import { useId, type ReactElement, type ReactNode } from 'react';
 import type { Language } from '@/lib/contract';
+import type { Messages } from '@/lib/messages/fr';
 import { setLanguage } from '@/lib/api-client';
+import { checkForUpdates, installPercent, installUpdate, type UpdateState } from '@/lib/update';
 import { currentLanguage, messagesFor, showLanguage } from '@/lib/i18n';
 import { applyTheme, type Theme } from '@/lib/theme';
 import { useLanguage, useMessages } from '@/hooks/use-messages';
 import { useTheme } from '@/hooks/use-theme';
+import { useUpdate } from '@/hooks/use-update';
+import { Button } from '@/components/ui/button';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 
 const LANGUAGES: readonly Language[] = ['fr', 'en'];
@@ -26,7 +30,7 @@ function chooseLanguage(language: Language): void {
 
 interface SettingRowProps {
   label: string;
-  hint: string;
+  hint: ReactNode;
   children: (labelId: string) => ReactNode;
 }
 
@@ -35,23 +39,84 @@ function SettingRow({ label, hint, children }: SettingRowProps): ReactElement {
   const labelId = useId();
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-4">
-      <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex min-w-64 flex-1 flex-col gap-0.5">
         <span id={labelId} className="text-[13px] font-medium">
           {label}
         </span>
-        <span className="text-xs text-muted-foreground">{hint}</span>
+        <div className="text-xs text-muted-foreground">{hint}</div>
       </div>
       {children(labelId)}
     </div>
   );
 }
 
+/** Where the update stands, in words: the line under the name of the setting. */
+function updateStatus(update: UpdateState, text: Messages['update'], locale: string): string {
+  if (update.phase === 'disabled') return text.disabled;
+  if (update.phase === 'checking') return text.checking;
+  if (update.available !== null) {
+    if (update.phase !== 'installing') return text.available(update.available.version);
+    const percent = installPercent(update.progress);
+    return percent === 100 ? text.restarting : text.downloading(percent);
+  }
+  if (update.checkedAt === null) return text.schedule;
+  return text.upToDate(new Date(update.checkedAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }));
+}
+
+function UpdateRow({ workingAgents }: { workingAgents: number }): ReactElement {
+  const messages = useMessages();
+  const text = messages.update;
+  const update = useUpdate();
+  const { available } = update;
+  const canInstall = update.phase === 'available';
+  return (
+    <SettingRow
+      label={text.label}
+      hint={
+        <div className="flex flex-col gap-1">
+          <span>
+            {updateStatus(update, text, messages.locale)}
+            {available?.releasePage != null && (
+              <>
+                {' '}
+                <a href={available.releasePage} target="_blank" rel="noreferrer" className="font-medium text-foreground underline underline-offset-2 hover:text-working">
+                  {text.whatsNew}
+                </a>
+              </>
+            )}
+          </span>
+          {canInstall && workingAgents > 0 && <span className="text-waiting-text">{text.agentsStopped(workingAgents)}</span>}
+          {update.error !== null && (
+            <span role="alert" className="whitespace-pre-wrap text-blocked-text">
+              {update.error}
+            </span>
+          )}
+        </div>
+      }
+    >
+      {() =>
+        update.phase === 'disabled' ? null : available !== null ? (
+          <Button size="sm" disabled={!canInstall} onClick={() => void installUpdate()}>
+            {text.install}
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" disabled={update.phase === 'checking'} onClick={() => void checkForUpdates()}>
+            {text.check}
+          </Button>
+        )
+      }
+    </SettingRow>
+  );
+}
+
 interface SettingsGeneralProps {
   /** The version the daemon gave: null until it answers, undefined when it could not. */
   version: string | null | undefined;
+  /** The agents an update would stop: the shell stops the daemon to install it. */
+  workingAgents: number;
 }
 
-export function SettingsGeneral({ version }: SettingsGeneralProps): ReactElement {
+export function SettingsGeneral({ version, workingAgents }: SettingsGeneralProps): ReactElement {
   const text = useMessages().settings.general;
   const language = useLanguage();
   const theme = useTheme();
@@ -104,6 +169,7 @@ export function SettingsGeneral({ version }: SettingsGeneralProps): ReactElement
           </span>
         )}
       </SettingRow>
+      <UpdateRow workingAgents={workingAgents} />
     </div>
   );
 }

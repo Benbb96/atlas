@@ -93,6 +93,25 @@ export const en: Messages = {
     keepingAwake: 'Machine kept awake',
     keepingAwakeHint: 'Atlas prevents sleep while an agent is still in its workflow (caffeinate).',
   },
+  update: {
+    label: 'Update',
+    banner: (version: string) => `${version} available`,
+    bannerAction: 'Update',
+    downloading: (percent: number | null) => (percent === null ? 'Downloading...' : `Downloading ${percent}%`),
+    restarting: 'Restarting...',
+    disabled: 'This build of Atlas receives no updates.',
+    schedule: 'Atlas looks for a new version at start, then every six hours.',
+    upToDate: (time: string) => `Atlas is up to date. Last checked at ${time}.`,
+    checking: 'Checking...',
+    available: (version: string) => `Atlas ${version} is available.`,
+    whatsNew: "See what's new",
+    check: 'Check now',
+    install: 'Install and restart',
+    agentsStopped: (count: number) =>
+      count === 1
+        ? 'The agent at work will be stopped; you can resume it after the restart.'
+        : `The ${count} agents at work will be stopped; you can resume them after the restart.`,
+  },
   feature: {
     label: (title: string) => `Feature ${title}`,
     progress: (done: number, total: number) => `${done} of ${total} done`,

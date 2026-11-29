@@ -2,23 +2,30 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useRef, useState, type ReactElement } from 'react';
-import type { ToolView } from '@/lib/contract';
+import type { AgentView, ToolView } from '@/lib/contract';
 import { fetchTools, fetchVersion } from '@/lib/api-client';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { useMessages } from '@/hooks/use-messages';
+import { useUpdate } from '@/hooks/use-update';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SettingsBricks } from './SettingsBricks';
 import { SettingsGeneral } from './SettingsGeneral';
 import { SettingsTools, type ToolsCheck } from './SettingsTools';
 import { StrokeIcon } from './StrokeIcon';
+import { UpdateBanner } from './UpdateBanner';
 
 type SettingsTab = 'general' | 'bricks' | 'tools';
 const TABS: readonly SettingsTab[] = ['general', 'bricks', 'tools'];
 
+interface SettingsDialogProps {
+  agents: readonly AgentView[];
+}
+
 /** The settings of the factory, opened from the header: language and theme, bricks in service, tools of the machine. */
-export function SettingsDialog(): ReactElement {
+export function SettingsDialog({ agents }: SettingsDialogProps): ReactElement {
   const messages = useMessages();
+  const update = useUpdate();
   const text = messages.settings;
   // The tabs stand on the left once there is room for them, above the content on a narrow window.
   const isWide = useMediaQuery('(min-width: 640px)');
@@ -69,6 +76,12 @@ export function SettingsDialog(): ReactElement {
           </StrokeIcon>
         </button>
       </DialogTrigger>
+      {/* A new version opens the settings too: it is installed from the general tab. */}
+      {update.available !== null && (
+        <DialogTrigger asChild>
+          <UpdateBanner update={update} available={update.available} />
+        </DialogTrigger>
+      )}
       {/* The close button of the dialog is drawn here: the one shadcn ships only speaks English. */}
       <DialogContent showCloseButton={false} className="flex h-[min(600px,85dvh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px]">
         <DialogHeader className="flex-row items-center justify-between gap-4 space-y-0 border-b border-line py-3 pl-6 pr-3 text-left">
@@ -99,7 +112,7 @@ export function SettingsDialog(): ReactElement {
             </TabsList>
           </div>
           <TabsContent value="general" className="min-h-0 overflow-y-auto">
-            <SettingsGeneral version={version} />
+            <SettingsGeneral version={version} workingAgents={agents.filter((agent) => agent.status === 'working').length} />
           </TabsContent>
           <TabsContent value="bricks" className="flex min-h-0 flex-col">
             <SettingsBricks />

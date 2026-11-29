@@ -57,7 +57,7 @@ const bricks = [
 function openSettings(): void {
   render(
     <BricksContext value={bricks}>
-      <SettingsDialog />
+      <SettingsDialog agents={[]} />
     </BricksContext>,
   );
   fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));

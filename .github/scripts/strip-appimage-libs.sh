@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Removes the libraries an AppImage has no business imposing on its children, then repacks it.
+# Removes the libraries an AppImage has no business imposing on its children, then repacks it and,
+# when the bundler signed it for the updater, signs it again.
 #
 # An AppImage exports its own lib directory through LD_LIBRARY_PATH, and every process the app
 # launches inherits it: the daemon, then git and the Claude Code sessions it starts. A bundled
@@ -77,6 +78,13 @@ for image in "${images[@]}"; do
   # The runner has no FUSE, so the tool unpacks itself instead of mounting.
   ARCH=$(uname -m) APPIMAGE_EXTRACT_AND_RUN=1 \
     "$tool" --no-appstream "$work/squashfs-root" "$image" >/dev/null
+
+  # The bundle changed, so the signature the bundler wrote no longer matches it, and the updater
+  # would refuse it. A build without the signing key has no signature to redo.
+  if [ -f "$image.sig" ]; then
+    rm -f "$image.sig"
+    pnpm --dir front exec tauri signer sign --app-version "${APP_VERSION:?}" "$image" >/dev/null
+  fi
 
   rm -rf "$work"
 done
