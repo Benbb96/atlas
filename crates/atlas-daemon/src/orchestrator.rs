@@ -367,10 +367,11 @@ impl Orchestrator {
             .map_err(Error::Internal)
     }
 
-    /// Keeps what a run cost, and returns the context size it ended with (tokens of one turn).
-    fn record(&self, kind: OrchestratorRunKind, result: &ClaudeResult) -> Result<u64> {
+    /// Keeps what a run cost, and returns the context size it ended with (tokens of one turn);
+    /// none when the run did not tell.
+    fn record(&self, kind: OrchestratorRunKind, result: &ClaudeResult) -> Result<Option<u64>> {
         let Some(usage) = result.usage else {
-            return Ok(0);
+            return Ok(None);
         };
         let turns = result.turns.unwrap_or(1).max(1);
         self.0.store.add_orchestrator_run(&OrchestratorRun {
@@ -381,7 +382,7 @@ impl Orchestrator {
             duration_ms: result.duration_ms.unwrap_or(0),
         })?;
         let context = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-        Ok((context as f64 / f64::from(turns)).round() as u64)
+        Ok(Some((context as f64 / f64::from(turns)).round() as u64))
     }
 
     /// Messages of the current conversation; the older ones stay in the database.
@@ -471,14 +472,28 @@ impl Orchestrator {
                 String::new()
             };
             let prompt = format!("{recap}{}", orchestrator.with_mentions(&text, &mentions)?);
-            let result = orchestrator.run(prompt, resume_id).await?;
+            let is_resumed = resume_id.is_some();
+            let result = match orchestrator.run(prompt, resume_id).await {
+                Ok(result) => result,
+                Err(error) => {
+                    // A session that cannot be resumed would fail every later message the same way:
+                    // the next one opens a fresh session, the thread kept.
+                    if is_resumed {
+                        orchestrator.rotate_chat_session()?;
+                    }
+                    return Err(error);
+                }
+            };
             if let Some(session_id) = &result.session_id {
                 store.set_value(ORCHESTRATOR_SESSION_KEY, session_id)?;
             }
-            store.set_value(
-                CONTEXT_TOKENS_KEY,
-                &orchestrator.record(OrchestratorRunKind::Chat, &result)?.to_string(),
-            )?;
+            // A resumed session that did not tell its size keeps the one known so far: zero would
+            // keep a session past its limit.
+            match orchestrator.record(OrchestratorRunKind::Chat, &result)? {
+                Some(context) => store.set_value(CONTEXT_TOKENS_KEY, &context.to_string())?,
+                None if !is_resumed => store.set_value(CONTEXT_TOKENS_KEY, "0")?,
+                None => {}
+            }
             let reply = match result.text.trim() {
                 "" if result.is_error => tr!("Je n'ai pas pu traiter ce message.", "I could not handle this message."),
                 "" => tr!("C'est fait.", "Done."),

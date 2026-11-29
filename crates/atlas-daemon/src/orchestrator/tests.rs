@@ -497,3 +497,33 @@ async fn describes_to_the_orchestrator_the_bricks_as_the_master_last_edited_them
     .await;
     assert!(prompt().contains("The master reads English."));
 }
+
+#[tokio::test]
+async fn opens_a_fresh_chat_session_when_the_one_it_resumes_fails() {
+    let (env, script) = (Env::new(), Script::default());
+    let orchestrator = orchestrator(&env, &script);
+    orchestrator.chat("Bonjour".to_owned(), Vec::new()).await;
+    script.fail("No conversation found with session ID: orch-1");
+    orchestrator.chat("Tu es là ?".to_owned(), Vec::new()).await;
+    orchestrator.chat("Et maintenant ?".to_owned(), Vec::new()).await;
+    let runs = script.runs();
+    assert_eq!(runs[1].resume_id.as_deref(), Some("orch-1"));
+    assert_eq!(runs[2].resume_id, None);
+}
+
+#[tokio::test]
+async fn keeps_the_context_size_of_a_resumed_session_that_does_not_tell_it() {
+    let (env, script) = (Env::new(), Script::default());
+    script.answer(with_context(1000));
+    script.answer(ClaudeResult {
+        is_error: true,
+        ..said("", "orch-1")
+    });
+    let orchestrator = orchestrator(&env, &script);
+    orchestrator.chat("Bonjour".to_owned(), Vec::new()).await;
+    orchestrator.chat("Encore".to_owned(), Vec::new()).await;
+    assert_eq!(
+        env.store.get_value(CONTEXT_TOKENS_KEY).expect("value").as_deref(),
+        Some("1000")
+    );
+}
