@@ -78,6 +78,23 @@ fn describe_workspace_error(error: &WorkspaceError) -> String {
     }
 }
 
+/// Removes a folder Atlas made and no longer uses. What git refuses is logged and never stops the
+/// caller: the folder only stays on disk.
+pub(super) async fn discard_workspace(repo_path: String, path: String, branch: String) -> Result<()> {
+    let folder = path.clone();
+    if let Err(error) = blocking(move || foundry_git::discard_workspace(&repo_path, &path, &branch)).await? {
+        tracing::warn!(
+            "{}",
+            tr!(
+                "dossier {folder} non retiré : {}",
+                "folder {folder} not removed: {}",
+                workspace_error_text(&error)
+            )
+        );
+    }
+    Ok(())
+}
+
 impl AgentService {
     pub(super) fn new_worktree_path(&self, name_parts: &[&str]) -> Result<String> {
         let dir = self.0.deps.home.join("worktrees");
@@ -189,12 +206,12 @@ impl AgentService {
         self.assert_folder_free(&workspace.path, Some(agent_id))?;
 
         if agent.owns_worktree {
-            let (repo_path, path, left_branch) = (
+            discard_workspace(
                 agent.repo_path.clone(),
                 agent.worktree_path.clone(),
                 agent.branch.clone(),
-            );
-            blocking(move || foundry_git::discard_workspace(&repo_path, &path, &left_branch)).await?;
+            )
+            .await?;
         }
         // The sessions of the folder it leaves cannot be resumed from another one.
         self.store().retire_sessions(agent_id)?;

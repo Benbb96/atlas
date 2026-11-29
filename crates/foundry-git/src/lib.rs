@@ -6,7 +6,7 @@
 //! Everything goes through the `git` command of the machine, so remotes, credentials and hooks
 //! behave as they do in the user's own terminal.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Runs `git -C <repo_path> <args>` and returns its trimmed standard output.
@@ -347,15 +347,24 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
 
 /// Removes a worktree created by `prepare_workspace` and no longer used, with its branch when
 /// `prepare_workspace` created that branch too: one that existed before belongs to its owner. Best
-/// effort and never forced: a folder with uncommitted files, or a branch holding commits found
-/// nowhere else, stays, since something in it may still matter to its owner.
-pub fn discard_workspace(repo_path: &str, path: &str, branch: &str) {
-    if git(repo_path, &["worktree", "remove", path]).is_ok()
-        && !branch.is_empty()
-        && is_marked_created(repo_path, branch)
-    {
+/// effort: a folder with uncommitted files, or a branch holding commits found nowhere else, stays,
+/// since something in it may still matter to its owner. The error is a folder git would not remove
+/// for another reason, left on disk for its caller to report.
+pub fn discard_workspace(repo_path: &str, path: &str, branch: &str) -> Result<(), WorkspaceError> {
+    if !Path::new(path).exists() {
+        // Deleted by hand: git only has to forget it, which frees its branch.
+        let _ = git(repo_path, &["worktree", "prune"]);
+    } else if git(repo_path, &["worktree", "remove", path]).is_err() {
+        if !is_tree_clean(path) {
+            return Ok(());
+        }
+        // Nothing uncommitted, yet git refuses: a folder holding submodules is only removed by force.
+        git(repo_path, &["worktree", "remove", "--force", path])?;
+    }
+    if !branch.is_empty() && is_marked_created(repo_path, branch) {
         let _ = git(repo_path, &["branch", "-d", branch]);
     }
+    Ok(())
 }
 
 /// Whether everything in the folder is committed; true when git cannot tell, so a broken git never traps its caller.
@@ -376,7 +385,6 @@ pub fn head_commit(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");
@@ -522,7 +530,7 @@ mod tests {
         assert!(workspace.is_created);
         // The folder was made here, the branch was not: it stays with its owner.
         let repo = root.to_string_lossy().into_owned();
-        discard_workspace(&repo, &workspace.path, &workspace.branch);
+        discard_workspace(&repo, &workspace.path, &workspace.branch).expect("discarded");
         assert!(!Path::new(&workspace.path).exists());
         assert!(ref_exists(&repo, "refs/heads/fix/existing"));
     }
@@ -758,7 +766,7 @@ mod tests {
         let (_dir, root) = repository();
         let repo = root.to_string_lossy().into_owned();
         let clean = prepare_workspace(&request(&root, "clean")).expect("clean");
-        discard_workspace(&repo, &clean.path, &clean.branch);
+        discard_workspace(&repo, &clean.path, &clean.branch).expect("discarded");
         assert!(!Path::new(&clean.path).exists());
         assert!(!ref_exists(&repo, "refs/heads/feat/T-1/work"));
         assert!(!is_marked_created(&repo, "feat/T-1/work"));
@@ -766,8 +774,42 @@ mod tests {
         let dirty = prepare_workspace(&request(&root, "dirty")).expect("dirty");
         std::fs::write(Path::new(&dirty.path).join("draft.txt"), "work").expect("write");
         assert!(!is_tree_clean(&dirty.path));
-        discard_workspace(&repo, &dirty.path, &dirty.branch);
+        discard_workspace(&repo, &dirty.path, &dirty.branch).expect("kept");
         assert!(Path::new(&dirty.path).exists());
+    }
+
+    #[test]
+    fn discards_a_clean_worktree_holding_a_submodule_and_one_deleted_by_hand() {
+        let (_dir, root) = repository();
+        let (_sub_dir, sub) = repository();
+        let repo = root.to_string_lossy().into_owned();
+        let workspace = prepare_workspace(&request(&root, "wt")).expect("workspace");
+        let folder = Path::new(&workspace.path);
+        run(
+            folder,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+                sub.to_str().expect("utf8"),
+                "sub",
+            ],
+        );
+        run(folder, &["commit", "--quiet", "-m", "submodule"]);
+        assert!(is_tree_clean(&workspace.path));
+        discard_workspace(&repo, &workspace.path, &workspace.branch).expect("discarded");
+        assert!(!folder.exists());
+
+        let gone = prepare_workspace(&WorkspaceRequest {
+            new_branch: "feat/T-2/gone".into(),
+            ..request(&root, "gone")
+        })
+        .expect("gone");
+        std::fs::remove_dir_all(&gone.path).expect("deleted");
+        discard_workspace(&repo, &gone.path, &gone.branch).expect("forgotten");
+        assert!(!ref_exists(&repo, "refs/heads/feat/T-2/gone"));
     }
 
     #[test]

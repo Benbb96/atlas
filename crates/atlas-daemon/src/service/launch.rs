@@ -12,7 +12,8 @@ use crate::store::{AgentRecord, NewAgent};
 use crate::text::to_camel_case;
 use crate::workflow::{command_placeholders, workflow_issues};
 
-use super::{AgentService, blocking};
+use super::AgentService;
+use super::workspaces::discard_workspace;
 
 const DEFAULT_BRANCH_TYPE: &str = "feat";
 
@@ -129,9 +130,7 @@ impl AgentService {
             Err(error) => {
                 // Nobody would ever find the folder Atlas just made for an agent that does not exist.
                 if workspace.is_created {
-                    let (repo_path, path, branch) =
-                        (repo.path.clone(), workspace.path.clone(), workspace.branch.clone());
-                    blocking(move || foundry_git::discard_workspace(&repo_path, &path, &branch)).await?;
+                    discard_workspace(repo.path.clone(), workspace.path.clone(), workspace.branch.clone()).await?;
                 }
                 return Err(error);
             }
