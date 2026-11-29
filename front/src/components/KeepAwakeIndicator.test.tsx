@@ -11,7 +11,7 @@ afterEach(cleanup);
 describe('KeepAwakeIndicator', () => {
   it('names what it signals for a screen reader and is reachable with the keyboard', () => {
     render(<KeepAwakeIndicator />);
-    const cup = screen.getByRole('img', { name: /^Machine maintenue éveillée\. caffeinate empêche la mise en veille/ });
+    const cup = screen.getByRole('img', { name: 'Machine maintenue éveillée' });
     expect(cup.tabIndex).toBe(0);
   });
 
@@ -19,6 +19,8 @@ describe('KeepAwakeIndicator', () => {
     showLanguage('en');
     render(<KeepAwakeIndicator />);
     fireEvent.focus(screen.getByRole('img'));
-    expect(screen.getByRole('tooltip').textContent).toContain('caffeinate prevents sleep while an agent is still in its workflow.');
+    // The hint is the description of the cup: read once, after its name.
+    expect(screen.getByRole('tooltip').textContent).toContain('Atlas prevents sleep while an agent is still in its workflow (caffeinate).');
+    expect(screen.getByRole('img', { name: 'Machine kept awake' }).getAttribute('aria-describedby')).not.toBeNull();
   });
 });

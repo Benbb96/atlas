@@ -19,6 +19,7 @@ export const en: Messages = {
     done: { note: 'Done', phrase: 'done' },
   },
   card: { report: 'Report', reportAvailable: 'report available' },
+  markdown: { table: 'Table' },
   filters: {
     groupLabel: 'Filter agents',
     all: 'All',
@@ -41,7 +42,7 @@ export const en: Messages = {
     tokensTitle: 'Cost in input-token equivalents: cache re-reads count for a tenth',
     tokensSpoken: ' tokens, in input-token equivalents',
     recap: {
-      open: ', see the recap',
+      open: 'see the recap',
       activeTime: 'Active time',
       wait: 'Waiting for the master',
       model: 'Model',
@@ -66,7 +67,7 @@ export const en: Messages = {
     zoomOut: 'Zoom out',
     showAll: 'Show all',
     keepingAwake: 'Machine kept awake',
-    keepingAwakeHint: 'caffeinate prevents sleep while an agent is still in its workflow.',
+    keepingAwakeHint: 'Atlas prevents sleep while an agent is still in its workflow (caffeinate).',
   },
   crash: {
     message: 'Atlas hit a display error. The agents keep working.',

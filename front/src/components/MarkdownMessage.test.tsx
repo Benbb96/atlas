@@ -25,6 +25,8 @@ describe('MarkdownMessage', () => {
 
   it('frames a table so it scrolls instead of squeezing its columns', () => {
     const { container } = renderMarkdown('| Fichier | Rôle |\n| --- | --- |\n| `a.ts` | entrée |');
+    const frame = screen.getByRole('region', { name: 'Tableau' });
+    expect(frame.tabIndex).toBe(0);
     const table = container.querySelector('.atlas-markdown-table > table');
     expect(table?.querySelectorAll('th')).toHaveLength(2);
     expect(table?.querySelector('td code')?.textContent).toBe('a.ts');

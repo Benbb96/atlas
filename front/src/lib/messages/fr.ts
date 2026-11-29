@@ -19,6 +19,7 @@ export const fr = {
     done: { note: 'Terminé', phrase: 'terminé' },
   },
   card: { report: 'Rapport', reportAvailable: 'rapport disponible' },
+  markdown: { table: 'Tableau' },
   filters: {
     groupLabel: 'Filtrer les agents',
     all: 'Tous',
@@ -41,7 +42,7 @@ export const fr = {
     tokensTitle: "Coût en équivalent tokens d'entrée : les relectures du cache comptent pour un dixième",
     tokensSpoken: " tokens, en équivalent tokens d'entrée",
     recap: {
-      open: ', voir le récapitulatif',
+      open: 'voir le récapitulatif',
       activeTime: 'Durée active',
       wait: 'Attente du maître',
       model: 'Modèle',
@@ -66,7 +67,7 @@ export const fr = {
     zoomOut: 'Dézoomer',
     showAll: 'Tout afficher',
     keepingAwake: 'Machine maintenue éveillée',
-    keepingAwakeHint: "caffeinate empêche la mise en veille tant qu'un agent est encore dans son workflow.",
+    keepingAwakeHint: "Atlas empêche la mise en veille tant qu'un agent est encore dans son workflow (caffeinate).",
   },
   crash: {
     message: "Atlas a rencontré une erreur d'affichage. Les agents continuent de travailler.",

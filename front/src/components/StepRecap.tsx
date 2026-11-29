@@ -55,7 +55,7 @@ export function StepRecap({ agent, step, onOpenAgent }: StepRecapProps): ReactEl
         <section aria-label={recap.delivered} className="flex flex-col gap-3 border-b pb-3">
           {step.delivered.map((field) => (
             <div key={field.name} className="flex flex-col gap-1">
-              <h3 className="m-0 font-mono text-[11px] font-normal uppercase tracking-wide text-muted-foreground">{field.name}</h3>
+              <h3 className="m-0 text-xs font-medium text-muted-foreground first-letter:uppercase">{field.name}</h3>
               <MarkdownMessage text={field.text} agents={[agent]} onOpenAgent={onOpenAgent} />
             </div>
           ))}

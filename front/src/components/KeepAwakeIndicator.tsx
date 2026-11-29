@@ -16,7 +16,7 @@ export function KeepAwakeIndicator(): ReactElement {
           <span
             role="img"
             tabIndex={0}
-            aria-label={`${messages.board.keepingAwake}. ${messages.board.keepingAwakeHint}`}
+            aria-label={messages.board.keepingAwake}
             data-keeping-awake
             className="flex size-7 flex-none items-center justify-center rounded-md text-subtle outline-none transition-colors hover:bg-secondary hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >

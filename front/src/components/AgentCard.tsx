@@ -65,7 +65,7 @@ export function AgentCard({ agent, now, isDimmed, onOpen }: AgentCardProps): Rea
         {look.note !== null && <span className={cn('truncate font-medium', tone.text)}>{look.note}</span>}
         {elapsed !== '' && <span className="flex-none text-muted-foreground">{elapsed}</span>}
         {hasReport && (
-          <span data-report className="ml-auto flex flex-none items-center gap-1 self-center rounded-[5px] border px-1.5 py-px text-[11px] font-medium leading-4">
+          <span data-report className="ml-auto flex flex-none items-center gap-1 self-center rounded-[5px] border border-foreground/25 px-1.5 py-px text-[11px] font-medium leading-4">
             <StrokeIcon size={12} strokeWidth={1.3} strokeLinecap="round">
               <path d="M3 1.5h4.5L9.5 3.5v7H3z M7.5 1.5v2h2 M4.75 6h3 M4.75 8h3" />
             </StrokeIcon>

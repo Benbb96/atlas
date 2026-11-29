@@ -547,6 +547,10 @@
   border: 1px solid var(--border);
   border-radius: 8px;
 }
+.atlas-markdown-table:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .atlas-markdown table {
   width: 100%;
   border-collapse: collapse;

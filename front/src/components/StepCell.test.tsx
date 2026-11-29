@@ -53,8 +53,8 @@ describe('StepCell', () => {
         ],
       }),
     );
-    fireEvent.click(screen.getByRole('button', { name: /Relecture.*voir le récapitulatif/ }));
-    const recap = within(screen.getByRole('dialog'));
+    fireEvent.click(screen.getByRole('button', { name: 'Relecture, passe 2, Terminée, 20 min, 4 k tokens, en équivalent tokens d\'entrée, voir le récapitulatif' }));
+    const recap = within(screen.getByRole('dialog', { name: 'Relecture' }));
     const value = (term: string) => recap.getByText(term).nextElementSibling?.textContent;
     expect(value('Durée active')).toBe('20 min');
     expect(value('Attente du maître')).toBe('10 min');

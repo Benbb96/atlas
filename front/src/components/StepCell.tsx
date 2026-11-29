@@ -24,6 +24,16 @@ function FinishedStep({ agent, step, onOpenAgent }: Pick<StepCellProps, 'agent' 
   const isExternal = step.state === 'external';
   const duration = isExternal ? null : activeMs(step);
   const pass = passLabel(step.pass, messages);
+  const label = [
+    step.name,
+    pass,
+    messages.steps.finished,
+    duration === null ? null : formatDuration(duration),
+    step.usage === null ? null : `${formatTokens(weightedTokens(step.usage), messages)}${messages.steps.tokensSpoken}`,
+    messages.steps.recap.open,
+  ]
+    .filter(Boolean)
+    .join(', ');
   const look = 'flex h-[104px] w-full flex-col justify-between rounded-[10px] border bg-background/60 dark:bg-card/60 p-3 text-left text-muted-foreground';
   const content = (
     <>
@@ -58,13 +68,13 @@ function FinishedStep({ agent, step, onOpenAgent }: Pick<StepCellProps, 'agent' 
       <Popover.Trigger asChild>
         <button
           type="button"
+          aria-label={label}
           className={cn(
             look,
             'nodrag nopan cursor-pointer outline-none transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none hover:border-foreground/25 focus-visible:border-foreground/25 focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:border-foreground/25',
           )}
         >
           {content}
-          <span className="sr-only">{messages.steps.recap.open}</span>
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -73,6 +83,7 @@ function FinishedStep({ agent, step, onOpenAgent }: Pick<StepCellProps, 'agent' 
           align="start"
           sideOffset={6}
           collisionPadding={12}
+          aria-label={step.name}
           className={cn(
             'z-50 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-[10px] border bg-popover p-3 text-popover-foreground shadow-[0_1px_2px_rgba(16,18,23,0.06),0_8px_24px_-8px_rgba(16,18,23,0.25)] outline-none animate-in fade-in zoom-in-95 duration-150 motion-reduce:animate-none',
             // Room to read what the step delivered; a step that handed nothing over keeps a narrow recap.
