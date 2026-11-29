@@ -58,19 +58,21 @@ On first run, Atlas creates `~/.atlas/` (or `$ATLAS_HOME`):
 | `token` | Secret shared between the daemon, the desktop application, the hooks and the agents' MCP clients |
 | `daemon.log` | Output of the daemon started by the shell |
 
-The shipped catalogue holds ten bricks: `qualification`, `plan`, `implementation`, `tests`,
+The shipped catalogue holds twelve bricks: `qualification`, `plan`, `implementation`, `tests`,
 `review`, `correction`, `ship`, `review-mr` (reviewing someone else's merge request), `tache` (free
-task) and `rapport` (report). An agent launched without a specific workflow follows `defaultSteps`.
+task), `rapport` (report), `mr-watch` (run by Atlas after each ship: waits for the pipelines and the
+feedback of the merge requests) and `address-threads` (fixes that feedback and answers each
+thread). An agent launched without a specific workflow follows `defaultSteps`.
 
 A brick added or edited in `bricks/` is taken into account without restarting Atlas, from the next
 step on. If the edited catalogue is invalid, Atlas says so in the chat and keeps the previous one.
 A shipped brick you have not edited follows the updates of Atlas; a brick you have edited is never
 touched again.
 
-A brick is never deleted, it is disabled: list its id in `bricks/.disabled.json` (for example
-`["rapport"]`). It leaves the orchestrator's catalogue and no new workflow may take it, while the
-agents that already have it keep it; a shipped brick stays disabled through the updates. Atlas
-refuses to disable a brick that a brick in service needs (`requires`, `fixedBy`).
+A brick is never deleted, it is disabled: switch it off in the settings, or list its id in
+`bricks/.disabled.json` (for example `["rapport"]`). It leaves the orchestrator's catalogue and no
+new workflow may take it, while the agents that already have it keep it; a shipped brick stays
+disabled through the updates. Atlas refuses to disable a brick that a brick in service needs (`requires`, `fixedBy`).
 
 The orchestrator can change the catalogue for you: ask it to add, edit, disable or re-enable a
 brick, or to install a skill or a subagent, or give it a link or a path (a repository, a folder, a
