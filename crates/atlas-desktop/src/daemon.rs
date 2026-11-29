@@ -230,7 +230,18 @@ mod tests {
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("mode");
         }
         let workspace = home.path().join("atlas");
-        let mut child = spawn_detached(&binary, &workspace).expect("spawn");
+        // A test forking on another thread while the script was open for writing holds it open
+        // until its exec, and Linux refuses to run a file open for writing: the next try finds it closed.
+        let mut attempts = 0;
+        let mut child = loop {
+            match spawn_detached(&binary, &workspace) {
+                Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                spawned => break spawned.expect("spawn"),
+            }
+        };
         assert!(child.wait().expect("wait").success());
         assert_eq!(
             std::fs::read_to_string(log_path(&workspace)).expect("log"),
