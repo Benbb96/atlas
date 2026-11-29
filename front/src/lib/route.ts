@@ -11,7 +11,13 @@ const AGENT_HASH = /^#\/agents\/([^/]+)$/;
 export function parseRoute(hash: string): Route {
   const match = AGENT_HASH.exec(hash);
   const agentId = match?.[1];
-  return agentId === undefined ? { view: 'board' } : { view: 'agent', agentId: decodeURIComponent(agentId) };
+  if (agentId === undefined) return { view: 'board' };
+  try {
+    return { view: 'agent', agentId: decodeURIComponent(agentId) };
+  } catch {
+    // A hand-typed or truncated escape (`%E0`) names no agent; throwing here would blank the window.
+    return { view: 'board' };
+  }
 }
 
 export function agentHash(agentId: string): string {

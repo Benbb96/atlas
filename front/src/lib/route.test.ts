@@ -9,6 +9,10 @@ describe('parseRoute', () => {
     expect(parseRoute(hash)).toEqual({ view: 'board' });
   });
 
+  it.each(['#/agents/%E0', '#/agents/%', '#/agents/abc%2'])('shows the board for the malformed escape %j', (hash) => {
+    expect(parseRoute(hash)).toEqual({ view: 'board' });
+  });
+
   it('links back to the board', () => {
     expect(parseRoute(BOARD_HASH)).toEqual({ view: 'board' });
   });
