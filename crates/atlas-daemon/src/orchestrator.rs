@@ -480,11 +480,11 @@ impl Orchestrator {
                 &orchestrator.record(OrchestratorRunKind::Chat, &result)?.to_string(),
             )?;
             let reply = match result.text.trim() {
-                "" if result.is_error => "Je n'ai pas pu traiter ce message.",
-                "" => "C'est fait.",
-                reply => reply,
+                "" if result.is_error => tr!("Je n'ai pas pu traiter ce message.", "I could not handle this message."),
+                "" => tr!("C'est fait.", "Done."),
+                reply => reply.to_owned(),
             };
-            let message = store.add_message(MessageRole::Assistant, reply, None, MessageExtras::default())?;
+            let message = store.add_message(MessageRole::Assistant, &reply, None, MessageExtras::default())?;
             orchestrator.0.service.emit(Event::Message(Box::new(message)));
             Ok(())
         })
