@@ -1366,6 +1366,29 @@ mod changing_a_workflow_in_flight {
         );
         assert_eq!(env.terminals.last().arg("--model"), Some("sonnet"));
     }
+
+    #[tokio::test]
+    async fn opens_the_session_of_a_new_step_given_to_a_delivered_agent_reopened_to_talk() {
+        let env = Env::new();
+        let agent = env.launch_with(&["tache"]).await;
+        env.close_step(&agent.id).await;
+        env.service
+            .resume(&agent.id, Some("Une question.".to_owned()))
+            .expect("resume");
+        let talking = env.terminals.count();
+        env.service
+            .set_workflow(&agent.id, &ids(&["rapport"]), "Écrire le rapport.")
+            .expect("set");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        settle().await;
+        assert_eq!(env.terminals.count(), talking + 1);
+        let session = env.terminals.last();
+        assert_eq!(session.arg("--model"), Some("haiku"));
+        assert_eq!(
+            env.agent(&agent.id).live_session_id.as_deref(),
+            session.arg("--session-id")
+        );
+    }
 }
 
 mod waiting_for_the_master {

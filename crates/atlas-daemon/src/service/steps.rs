@@ -614,6 +614,10 @@ impl AgentService {
         if needs_session && !self.has_live_session(agent_id) {
             return self.open_step_session_or_block(agent_id, false, None);
         }
+        // A delivered agent reopened to talk: the new step needs its own session, model and brief.
+        if needs_session {
+            self.move_to_new_session(agent_id, "the workflow changed")?;
+        }
         self.update(agent_id, AgentPatch::default())
     }
 
