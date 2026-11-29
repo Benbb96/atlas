@@ -55,6 +55,23 @@ describe('AgentCard', () => {
     expect(card.className).toContain('border-foreground/30');
   });
 
+  it('signals the report of a finished workflow on the card that closes it', () => {
+    const report = { stepName: 'Rapport', markdown: '# Rapport', writtenAt: '2026-11-22T20:20:00.000Z' };
+    const finished = makeAgent({ status: 'done', steps: [makeStep({ state: 'done' })], report });
+    const { container } = render(<AgentCard agent={finished} now={now} isDimmed={false} onOpen={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'PROJ-1, proj, Export CSV, terminé, rapport disponible' })).toBeTruthy();
+    expect(container.querySelector('[data-report]')?.textContent).toBe('Rapport');
+    cleanup();
+
+    // Without a report, or on a card still at work on a step, nothing is signalled.
+    for (const agent of [makeAgent({ status: 'done', steps: [makeStep({ state: 'done' })] }), makeAgent({ report })]) {
+      const { container: other } = render(<AgentCard agent={agent} now={now} isDimmed={false} onOpen={vi.fn()} />);
+      expect(other.querySelector('[data-report]')).toBeNull();
+      expect(screen.getByRole('button').getAttribute('aria-label')).not.toContain('rapport');
+      cleanup();
+    }
+  });
+
   it('gives each status its own border', () => {
     const statuses: AgentStatus[] = ['working', 'waiting', 'blocked', 'done'];
     const borders = statuses.map((status) => {
