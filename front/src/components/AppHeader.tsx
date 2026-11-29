@@ -24,20 +24,18 @@ export function AppHeader({ agents, activeFilter, isOffline, isKeepingAwake, sho
   const messages = useMessages();
   return (
     <header className="flex min-h-14 flex-none flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-2 sm:px-8 lg:h-14 lg:pr-4 lg:flex-nowrap lg:py-0">
-      {/* Below lg the filters wrap to their own row: the theme toggle stays on the logo's. */}
       <div className="flex min-w-fit flex-1 items-center gap-2.5">
         <AtlasLogo />
         <LanguageToggle />
+        <ThemeToggle />
         {isKeepingAwake && <KeepAwakeIndicator />}
         {isOffline && (
           <span role="status" className="text-[13px] text-blocked-text">
             {messages.board.offline}
           </span>
         )}
-        <ThemeToggle className="ml-auto lg:hidden" />
       </div>
       {showFilters && <FilterPills agents={agents} activeFilter={activeFilter} onFilterChange={onFilterChange} />}
-      <ThemeToggle className="hidden lg:flex" />
     </header>
   );
 }
