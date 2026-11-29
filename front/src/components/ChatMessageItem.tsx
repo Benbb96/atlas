@@ -6,6 +6,7 @@ import type { AgentView, ChatMessage } from '@/lib/contract';
 import { writeClipboardText } from '@/lib/clipboard';
 import { formatMessageTime } from '@/lib/time';
 import { useMessages } from '@/hooks/use-messages';
+import { ChatMergeRequestCard } from './ChatMergeRequestCard';
 import { ChatMessageCard } from './ChatMessageCard';
 import { MarkdownMessage } from './MarkdownMessage';
 import { MessageActions } from './MessageActions';
@@ -75,7 +76,9 @@ export function ChatMessageItem({ message, now, agents, onOpenAgent }: ChatMessa
   return (
     <div className="flex flex-col items-start gap-2.5 text-sm leading-[22px] animate-in fade-in slide-in-from-bottom-1 duration-300 motion-reduce:animate-none">
       <div className="group flex min-w-0 max-w-full flex-col gap-1">
-        {card !== null && kind !== 'text' ? (
+        {card !== null && kind === 'merge-request' ? (
+          <ChatMergeRequestCard card={card} agent={agents.find((agent) => agent.id === agentId)} />
+        ) : card !== null && kind !== 'text' && kind !== 'merge-request' ? (
           <ChatMessageCard kind={kind} card={card} text={message.text} agents={agents} onOpenAgent={onOpenAgent} />
         ) : (
           <MarkdownMessage text={message.text} agents={agents} onOpenAgent={onOpenAgent} />

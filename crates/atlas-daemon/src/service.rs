@@ -486,6 +486,7 @@ impl AgentService {
     /// A launch, decision or workflow message: the reason, with the agent's steps as they now stand.
     fn post_card(&self, kind: MessageKind, agent: &AgentRecord, reason: &str) -> Result<()> {
         let card = MessageCard {
+            merge_requests: Vec::new(),
             ticket_ref: agent.ticket_ref.clone(),
             steps: agent
                 .steps
@@ -502,6 +503,21 @@ impl AgentService {
             actions: vec![MessageAction::Session],
         };
         self.post_message(reason, Some(&agent.id), extras)?;
+        Ok(())
+    }
+
+    /// The card that follows merge requests of an agent as they go: pipeline, threads, loop.
+    fn post_merge_request_card(&self, agent: &AgentRecord, urls: Vec<String>, text: &str) -> Result<()> {
+        let extras = MessageExtras {
+            kind: Some(MessageKind::MergeRequest),
+            card: Some(MessageCard {
+                ticket_ref: agent.ticket_ref.clone(),
+                steps: Vec::new(),
+                merge_requests: urls,
+            }),
+            actions: vec![MessageAction::Session],
+        };
+        self.post_message(text, Some(&agent.id), extras)?;
         Ok(())
     }
 

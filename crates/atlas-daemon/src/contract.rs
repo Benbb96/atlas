@@ -328,6 +328,9 @@ pub enum MessageKind {
     Decision,
     /// The upcoming steps of an agent changed.
     Workflow,
+    /// An agent opened merge requests, or was given one to work on: the card follows them live.
+    #[serde(rename = "merge-request")]
+    MergeRequest,
 }
 
 impl MessageKind {
@@ -337,13 +340,20 @@ impl MessageKind {
             Self::Launch => "launch",
             Self::Decision => "decision",
             Self::Workflow => "workflow",
+            Self::MergeRequest => "merge-request",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [Self::Text, Self::Launch, Self::Decision, Self::Workflow]
-            .into_iter()
-            .find(|kind| kind.as_str() == value)
+        [
+            Self::Text,
+            Self::Launch,
+            Self::Decision,
+            Self::Workflow,
+            Self::MergeRequest,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
     }
 }
 
@@ -361,6 +371,9 @@ pub struct CardStep {
 pub struct MessageCard {
     pub ticket_ref: String,
     pub steps: Vec<CardStep>,
+    /// Links of the merge requests a merge request card follows, none for the other cards.
+    #[serde(default)]
+    pub merge_requests: Vec<String>,
 }
 
 /// A change to the master's catalogue in `~/.atlas`, proposed by the orchestrator and applied only
@@ -459,9 +472,17 @@ pub struct ChatMessage {
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BrickSummary {
     pub id: String,
     pub name: String,
+    pub description: String,
+    /// Out of service: offered to no new workflow, nor added by the daemon.
+    pub is_disabled: bool,
+    /// Run by the daemon itself: the watch of the merge requests.
+    pub is_watch: bool,
+    /// Review and watch bricks: passes allowed before the master is asked.
+    pub max_passes: Option<u32>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1009,6 +1030,7 @@ mod tests {
             kind: MessageKind::Launch,
             text: "Lancé avec le parcours par défaut.".into(),
             card: Some(MessageCard {
+                merge_requests: Vec::new(),
                 ticket_ref: agent.ticket_ref.clone(),
                 steps: vec![CardStep {
                     name: "Review".into(),
@@ -1050,6 +1072,10 @@ mod tests {
             bricks: vec![BrickSummary {
                 id: "review".into(),
                 name: "Review".into(),
+                description: "Relit le travail.".into(),
+                is_disabled: false,
+                is_watch: false,
+                max_passes: Some(3),
             }],
             agents: vec![agent.clone()],
             messages: vec![message.clone(), plain],

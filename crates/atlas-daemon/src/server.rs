@@ -239,6 +239,10 @@ fn snapshot(state: &ServerDeps) -> Result<Snapshot> {
             .map(|brick| BrickSummary {
                 id: brick.id.clone(),
                 name: brick.name.clone(),
+                description: brick.description.clone(),
+                is_disabled: brick.is_disabled,
+                is_watch: brick.watch.is_some(),
+                max_passes: brick.max_passes,
             })
             .collect(),
         agents: state.service.views()?,

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState, type ReactElement } from 'react';
+import type { BrickSummary } from '@/lib/contract';
 import { BOARD_HASH, agentHash } from '@/lib/route';
 import type { FilterKey } from '@/lib/filters';
 import { useAtlasStream } from '@/hooks/use-atlas-stream';
+import { BricksContext } from '@/hooks/use-bricks';
 import { useDelayedFlag } from '@/hooks/use-delayed-flag';
 import { useHashRoute } from '@/hooks/use-hash-route';
 import { useMessages } from '@/hooks/use-messages';
@@ -15,6 +17,7 @@ import { OrchestratorPanel } from '@/components/OrchestratorPanel';
 import { SessionView } from '@/components/SessionView';
 
 const OFFLINE_NOTICE_DELAY_MS = 1500;
+const NO_BRICKS: readonly BrickSummary[] = [];
 
 export function App(): ReactElement {
   const { snapshot, isConnected, isOrchestratorBusy } = useAtlasStream();
@@ -35,6 +38,7 @@ export function App(): ReactElement {
   const openedAgent = route.view === 'agent' ? agents.find((agent) => agent.id === route.agentId) : undefined;
 
   return (
+    <BricksContext value={snapshot?.bricks ?? NO_BRICKS}>
     <div className="flex min-h-dvh flex-col lg:h-dvh lg:flex-row">
       <div className="flex min-w-0 flex-none flex-col lg:min-h-0 lg:flex-1">
         <AppHeader
@@ -55,5 +59,6 @@ export function App(): ReactElement {
       </div>
       <OrchestratorPanel messages={snapshot?.messages ?? []} agents={agents} isBusy={isOrchestratorBusy} now={now} onOpenAgent={openAgent} />
     </div>
+    </BricksContext>
   );
 }

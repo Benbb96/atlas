@@ -63,7 +63,11 @@ export const contractSample = {
         "bricks": [
           {
             "id": "review",
-            "name": "Review"
+            "name": "Review",
+            "description": "Relit le travail.",
+            "isDisabled": false,
+            "isWatch": false,
+            "maxPasses": 3
           }
         ],
         "agents": [
@@ -265,7 +269,8 @@ export const contractSample = {
                   "name": "Review",
                   "state": "current"
                 }
-              ]
+              ],
+              "mergeRequests": []
             },
             "actions": [
               {
@@ -516,7 +521,8 @@ export const contractSample = {
               "name": "Review",
               "state": "current"
             }
-          ]
+          ],
+          "mergeRequests": []
         },
         "actions": [
           {

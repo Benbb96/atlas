@@ -336,6 +336,7 @@ fn lists_the_messages_after_a_date_with_their_card_and_actions() {
     let cleared_at = iso((clock.clock())());
     clock.advance_minutes(1);
     let card = MessageCard {
+        merge_requests: Vec::new(),
         ticket_ref: "SHOP-1".into(),
         steps: vec![CardStep {
             name: "Plan".into(),

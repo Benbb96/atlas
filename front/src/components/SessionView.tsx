@@ -5,7 +5,6 @@ import { lazy, Suspense, useState, type ReactElement } from 'react';
 import type { AgentView } from '@/lib/contract';
 import { cn } from 'cn';
 import { closeAgent, refusalOf, resumeAgent } from '@/lib/api-client';
-import { mergeRequestReference } from '@/lib/merge-requests';
 import { BOARD_HASH } from '@/lib/route';
 import { elapsedLabel, statusLook } from '@/lib/status';
 import { currentStep } from '@/lib/steps';
@@ -13,6 +12,7 @@ import { useMessages } from '@/hooks/use-messages';
 import { Button } from '@/components/ui/button';
 import { AgentReportPanel } from './AgentReportPanel';
 import { ArchiveButton } from './ArchiveButton';
+import { MergeRequestStrip } from './MergeRequestStrip';
 import { STATUS_TONE } from './status-tone';
 
 /** Secondary actions of the header bar. */
@@ -82,15 +82,6 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
             </span>
             {elapsed !== null && messages.session.since(elapsed)}
           </span>
-          {agent.mergeRequests.map((mergeRequest) => (
-            <Button key={mergeRequest.url} variant="ghost" asChild className={HEADER_ACTION_CLASS}>
-              <a href={mergeRequest.url} target="_blank" rel="noreferrer">
-                {agent.mergeRequests.length === 1
-                  ? messages.session.viewMergeRequest
-                  : mergeRequestReference(mergeRequest)}
-              </a>
-            </Button>
-          ))}
           <Button
             variant={hasLiveSession ? 'ghost' : 'default'}
             className={cn('h-11 px-3 text-[13px]', hasLiveSession ? 'font-normal' : 'font-medium')}
@@ -110,6 +101,7 @@ export function SessionView({ agent, agents, now, onBack, onOpenAgent }: Session
           {agent.status === 'done' && <ArchiveButton agentId={agent.id} variant="ghost" className={HEADER_ACTION_CLASS} />}
         </div>
       </div>
+      <MergeRequestStrip agent={agent} />
       {error !== null && (
         <p role="alert" className="m-0 bg-background px-6 pb-2 text-xs text-blocked-text">
           {error}

@@ -153,11 +153,22 @@ impl AgentService {
                 "Launched with the default workflow."
             )),
         );
+        let followed = match agent.merge_requests.first() {
+            Some(merge_request) => self.post_merge_request_card(
+                &agent,
+                vec![merge_request.url.clone()],
+                &tr!("{} travaille sur cette MR.", "{} works on this MR.", agent.ticket_ref),
+            ),
+            None => Ok(()),
+        };
         let installing = self
             .projects()
             .find_by_path(&repo.path)
             .and_then(|project| self.start_setup(&agent.id, project.as_ref(), &workspace));
-        for error in [announced.err(), installing.err()].into_iter().flatten() {
+        for error in [announced.err(), followed.err(), installing.err()]
+            .into_iter()
+            .flatten()
+        {
             tracing::error!(
                 "{}",
                 tr!("lancement de {} : {error}", "launch of {}: {error}", agent.ticket_ref)

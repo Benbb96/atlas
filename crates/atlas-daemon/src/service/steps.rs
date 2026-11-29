@@ -308,7 +308,14 @@ impl AgentService {
                 ..StepPatch::default()
             },
         )?;
-        self.store().add_merge_requests(agent_id, &opened_mrs)?;
+        let added = self.store().add_merge_requests(agent_id, &opened_mrs)?;
+        if !added.is_empty() {
+            let text = match added.len() {
+                1 => tr!("{} a ouvert sa MR.", "{} opened its MR.", before.ticket_ref),
+                count => tr!("{} a ouvert {count} MRs.", "{} opened {count} MRs.", before.ticket_ref),
+            };
+            self.post_merge_request_card(&before, added, &text)?;
+        }
         self.add_followers(agent_id, &step)?;
 
         let hold_reason = match (looping_review(brick), findings) {

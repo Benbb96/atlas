@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { AgentStepView, AgentView, MergeRequestView } from '@/lib/contract';
+import type { AgentStepView, AgentView, BrickSummary, MergeRequestView } from '@/lib/contract';
 
 export function makeStep(overrides: Partial<AgentStepView> = {}): AgentStepView {
   return {
@@ -61,6 +61,18 @@ export function makeMergeRequest(overrides: Partial<MergeRequestView> = {}): Mer
     answeredThreads: 0,
     checkedAt: '2026-11-22T20:00:00.000Z',
     readError: null,
+    ...overrides,
+  };
+}
+
+export function makeBrick(overrides: Partial<BrickSummary> = {}): BrickSummary {
+  return {
+    id: 'qualification',
+    name: 'Qualification',
+    description: 'Lit le ticket et fixe les critères.',
+    isDisabled: false,
+    isWatch: false,
+    maxPasses: null,
     ...overrides,
   };
 }

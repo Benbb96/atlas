@@ -168,12 +168,14 @@ mod rest_api {
         let answer = factory.get("/api/state").await;
         assert_eq!(answer.status, StatusCode::OK);
         let body = answer.json();
-        assert!(
-            body["bricks"]
-                .as_array()
-                .expect("bricks")
-                .contains(&json!({ "id": "review", "name": "Review" }))
+        let bricks = body["bricks"].as_array().expect("bricks");
+        let review = bricks.iter().find(|brick| brick["id"] == "review").expect("review");
+        assert_eq!(
+            (&review["name"], &review["isDisabled"], &review["maxPasses"]),
+            (&json!("Review"), &json!(false), &json!(3))
         );
+        let watch = bricks.iter().find(|brick| brick["id"] == "mr-watch").expect("mr-watch");
+        assert_eq!(watch["isWatch"], true);
         let agent = &body["agents"][0];
         assert_eq!(
             (&agent["ticketRef"], &agent["title"], &agent["status"]),

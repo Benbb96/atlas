@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStatus } from '@/lib/contract';
-import { makeAgent, makeStep } from '@/test/fixtures';
+import { makeAgent, makeMergeRequest, makeStep } from '@/test/fixtures';
 import { AgentCard } from './AgentCard';
 
 const now = Date.parse('2026-11-22T20:21:00.000Z');
@@ -81,5 +81,13 @@ describe('AgentCard', () => {
       return border;
     });
     expect(new Set(borders).size).toBe(4);
+  });
+
+  it('shows the pipeline and the threads waiting on its merge request', () => {
+    const agent = makeAgent({ mergeRequests: [makeMergeRequest({ pipeline: 'failed', pendingThreads: 2 })] });
+    render(<AgentCard agent={agent} now={now} isDimmed={false} onOpen={vi.fn()} />);
+    const card = screen.getByRole('button');
+    expect(card.getAttribute('aria-label')).toContain('proj !12, Pipeline en échec, 2 threads à traiter');
+    expect(card.querySelector('[data-merge-requests]')?.textContent).toBe('!122');
   });
 });

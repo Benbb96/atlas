@@ -170,14 +170,18 @@ group: string, model: string,
  */
 stepId: string, startedAt: string, endedAt: string | null, outcome: string | null, };
 
-export type MessageKind = "text" | "launch" | "decision" | "workflow";
+export type MessageKind = "text" | "launch" | "decision" | "workflow" | "merge-request";
 
 export type CardStep = { name: string, state: StepState, };
 
 /**
  * What a launch, decision or workflow message shows besides its reason.
  */
-export type MessageCard = { ticketRef: string, steps: Array<CardStep>, };
+export type MessageCard = { ticketRef: string, steps: Array<CardStep>, 
+/**
+ * Links of the merge requests a merge request card follows, none for the other cards.
+ */
+mergeRequests: Array<string>, };
 
 /**
  * A change to the master's catalogue in `~/.atlas`, proposed by the orchestrator and applied only
@@ -212,7 +216,19 @@ text: string, card: MessageCard | null,
  */
 actions: Array<MessageAction>, agentId: string | null, createdAt: string, };
 
-export type BrickSummary = { id: string, name: string, };
+export type BrickSummary = { id: string, name: string, description: string, 
+/**
+ * Out of service: offered to no new workflow, nor added by the daemon.
+ */
+isDisabled: boolean, 
+/**
+ * Run by the daemon itself: the watch of the merge requests.
+ */
+isWatch: boolean, 
+/**
+ * Review and watch bricks: passes allowed before the master is asked.
+ */
+maxPasses: number | null, };
 
 export type Snapshot = { 
 /**

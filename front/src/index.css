@@ -43,6 +43,7 @@
   --status-blocked-text: #b42626;
   --status-blocked-border: #edb8b8;
   --status-done: #101217;
+  --pipeline-success: #1a7f4b;
 
   --terminal: #0e1014;
   --terminal-foreground: #d4d7dd;
@@ -83,6 +84,7 @@
   --status-blocked-text: #ff8080;
   --status-blocked-border: #5e2a2a;
   --status-done: #e8e8e8;
+  --pipeline-success: #4cc38a;
 
   --terminal: #0a0a0a;
   --terminal-foreground: #d6d6d6;
@@ -125,6 +127,7 @@
   --color-blocked-text: var(--status-blocked-text);
   --color-blocked-border: var(--status-blocked-border);
   --color-done: var(--status-done);
+  --color-pipeline-success: var(--pipeline-success);
   --color-terminal: var(--terminal);
   --color-terminal-foreground: var(--terminal-foreground);
 }
