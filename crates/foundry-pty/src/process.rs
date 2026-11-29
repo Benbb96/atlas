@@ -65,6 +65,8 @@ pub struct PtyProcess {
     master: Mutex<Box<dyn MasterPty + Send>>,
     input: mpsc::SyncSender<Vec<u8>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    #[cfg(windows)]
+    process_id: Option<u32>,
 }
 
 impl PtyProcess {
@@ -79,10 +81,39 @@ impl PtyProcess {
         let _ = master.resize(size.into());
     }
 
-    /// Ends the process, as closing its terminal would.
+    /// Ends the process, as closing its terminal would, with the processes it started on Windows.
     pub fn kill(&self) {
-        let _ = self.killer.lock().unwrap_or_else(PoisonError::into_inner).kill();
+        let mut killer = self.killer.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(windows)]
+        if let Some(process_id) = self.process_id {
+            // An npm shim runs under cmd.exe: ending cmd.exe alone leaves node at work below it.
+            // taskkill takes a moment, never on the caller's thread; the killer's own handle on
+            // the process keeps its id from going to another process meanwhile.
+            let mut own = killer.clone_killer();
+            std::thread::spawn(move || {
+                kill_tree(process_id);
+                let _ = own.kill();
+            });
+            return;
+        }
+        let _ = killer.kill();
     }
+}
+
+/// Ends the process `process_id` and every process below it.
+#[cfg(windows)]
+fn kill_tree(process_id: u32) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // The daemon has no visible console: taskkill would open a window of its own.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &process_id.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 /// The exit code as the system gave it. Windows reports a crash or a Ctrl+C as an NTSTATUS above
@@ -132,6 +163,8 @@ pub fn spawn(
         .take_writer()
         .map_err(|error| spawn_error(error.to_string()))?;
     let killer = child.clone_killer();
+    #[cfg(windows)]
+    let process_id = child.process_id();
 
     // The terminal takes about a kilobyte before a write waits for the process to read: the wait
     // happens here, never on the caller's thread.
@@ -169,6 +202,8 @@ pub fn spawn(
         master: Mutex::new(pair.master),
         input,
         killer: Mutex::new(killer),
+        #[cfg(windows)]
+        process_id,
     })
 }
 
