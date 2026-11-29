@@ -639,6 +639,10 @@ async fn terminal_socket(mut socket: WebSocket, state: AppState, agent_id: Strin
                     }
                     Ok(TerminalEvent::Exit { agent_id: source, code }) if source == agent_id => Some(TerminalServerEvent::Exit { code }),
                     Ok(_) => None,
+                    // Too slow to follow, and the exit may be among what was missed.
+                    Err(RecvError::Lagged(_)) if !service.has_live_session(&agent_id) => {
+                        Some(TerminalServerEvent::Exit { code: None })
+                    }
                     // Too slow to follow: the screen is drawn again as it stands.
                     Err(RecvError::Lagged(_)) => match service.attach_terminal(&agent_id).filter(|_| is_attached) {
                         Some((screen, receiver)) => {
