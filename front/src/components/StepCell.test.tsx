@@ -55,7 +55,7 @@ describe('StepCell', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Relecture, passe 2, Terminée, 20 min, 4 k tokens, en équivalent tokens d\'entrée, voir le récapitulatif' }));
     const recap = within(screen.getByRole('dialog', { name: 'Relecture' }));
-    const value = (term: string) => recap.getByText(term).nextElementSibling?.textContent;
+    const value = (term: string) => recap.getByText(term, { selector: 'dt' }).nextElementSibling?.textContent;
     expect(value('Durée active')).toBe('20 min');
     expect(value('Attente du maître')).toBe('10 min');
     expect(value('Modèle')).toBe('opus');
@@ -65,7 +65,7 @@ describe('StepCell', () => {
     expect(value('Cache relu')).toBe(new Intl.NumberFormat('fr-FR').format(5600));
     expect(recap.getByText('passe 2')).toBeTruthy();
     const delivered = within(recap.getByRole('region', { name: 'Livré' }));
-    expect(delivered.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['findings', 'dropped']);
+    expect(delivered.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['Problèmes relevés', 'Écartés']);
     expect(delivered.getByText('Majeur').tagName).toBe('STRONG');
   });
 
