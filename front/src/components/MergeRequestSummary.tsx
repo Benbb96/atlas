@@ -10,11 +10,12 @@ import { useMessages } from '@/hooks/use-messages';
 
 /** The only colour of a merge request: its pipeline. */
 export const PIPELINE_DOT: Record<PipelineState, string> = {
-  ['none']: 'bg-muted-foreground/40',
-  ['running']: 'bg-working motion-safe:animate-pulse',
+  // Running stays neutral: blue already means an agent at work on the board.
+  ['none']: 'border-[1.5px] border-muted-foreground bg-transparent',
+  ['running']: 'bg-subtle motion-safe:animate-pulse',
   ['success']: 'bg-pipeline-success',
   ['failed']: 'bg-blocked',
-  ['canceled']: 'bg-muted-foreground/40',
+  ['canceled']: 'bg-muted-foreground',
 };
 
 export function PipelineDot({ pipeline }: { pipeline: PipelineState }): ReactElement {
@@ -26,18 +27,32 @@ function loopLabel(loop: LoopView, labels: Record<LoopView['phase'], string>): s
   return loop.phase === 'watching' && loop.reason !== null ? loop.reason : labels[loop.phase];
 }
 
+/**
+ * The loop of the agent on the feedback of its merge requests, once under all of them: it is
+ * the agent's, not one merge request's. In red only when the master is needed.
+ */
+export function MergeRequestLoopLine({ loop }: { loop: LoopView | null }): ReactElement | null {
+  const text = useMessages().mergeRequest;
+  if (loop === null) {
+    return null;
+  }
+  const pass = text.pass(loop.pass, loop.maxPasses);
+  if (loop.phase === 'held' || loop.phase === 'exhausted') {
+    const reason = loop.phase === 'held' ? (loop.reason ?? text.loop.held) : text.loop.exhausted;
+    return <p className="m-0 text-xs text-blocked-text">{`${reason} · ${pass}`}</p>;
+  }
+  return <p className="m-0 text-xs text-muted-foreground">{`${loopLabel(loop, text.loop)} · ${pass}`}</p>;
+}
+
 interface MergeRequestSummaryProps {
   mergeRequest: MergeRequestView;
-  /** The loop of the agent, shown under each of its merge requests while it runs. */
-  loop: LoopView | null;
 }
 
 /**
  * One merge request in three lines: where it is and its pipeline, its title, then its threads
- * and the loop with the link to the forge. A line only for what needs the master.
+ * with the link to the forge. A red line only when the forge cannot be read.
  */
-export function MergeRequestSummary({ mergeRequest, loop }: MergeRequestSummaryProps): ReactElement {
-  const messages = useMessages();
+export function MergeRequestSummary({ mergeRequest }: MergeRequestSummaryProps): ReactElement {  const messages = useMessages();
   const text = messages.mergeRequest;
   const number = mergeRequestNumber(mergeRequest);
   const isFollowed = mergeRequest.forge !== null;
@@ -50,21 +65,8 @@ export function MergeRequestSummary({ mergeRequest, loop }: MergeRequestSummaryP
       : mergeRequest.answeredThreads > 0
         ? text.answered(mergeRequest.answeredThreads)
         : text.noThread;
-  const progress = !isFollowed
-    ? text.notFollowed
-    : mergeRequest.checkedAt === null
-      ? text.notRead
-      : loop === null || loop.phase === 'held' || loop.phase === 'exhausted'
-        ? threads
-        : `${threads} · ${loopLabel(loop, text.loop)}, ${text.pass(loop.pass, loop.maxPasses)}`;
-  const alert =
-    mergeRequest.readError !== null
-      ? text.readError(mergeRequest.readError)
-      : loop?.phase === 'held'
-        ? (loop.reason ?? text.loop.held)
-        : loop?.phase === 'exhausted'
-          ? text.loop.exhausted
-          : null;
+  const progress = !isFollowed ? text.notFollowed : mergeRequest.checkedAt === null ? text.notRead : threads;
+  const alert = mergeRequest.readError === null ? null : text.readError(mergeRequest.readError);
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -85,9 +87,7 @@ export function MergeRequestSummary({ mergeRequest, loop }: MergeRequestSummaryP
       </p>
       {mergeRequest.title !== null && <p className="m-0 truncate text-[13px] leading-[18px]" title={mergeRequest.title}>{mergeRequest.title}</p>}
       <p className="m-0 flex min-w-0 items-baseline gap-3 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate" title={progress}>
-          {progress}
-        </span>
+        <span className="min-w-0">{progress}</span>
         <a
           href={mergeRequest.url}
           target="_blank"

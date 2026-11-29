@@ -6,7 +6,7 @@ import type { AgentView, MessageCard } from '@/lib/contract';
 import { mergeRequestLoop } from '@/lib/merge-requests';
 import { useBricks } from '@/hooks/use-bricks';
 import { useMessages } from '@/hooks/use-messages';
-import { MergeRequestSummary } from './MergeRequestSummary';
+import { MergeRequestLoopLine, MergeRequestSummary } from './MergeRequestSummary';
 
 interface ChatMergeRequestCardProps {
   card: MessageCard;
@@ -38,12 +38,17 @@ export function ChatMergeRequestCard({ card, agent }: ChatMergeRequestCardProps)
                   {url}
                 </a>
               ) : (
-                <MergeRequestSummary mergeRequest={mergeRequest} loop={loop} />
+                <MergeRequestSummary mergeRequest={mergeRequest} />
               )}
             </li>
           );
         })}
       </ul>
+      {loop !== null && (
+        <div className="border-t border-line px-3 py-2">
+          <MergeRequestLoopLine loop={loop} />
+        </div>
+      )}
     </section>
   );
 }

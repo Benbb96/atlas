@@ -38,19 +38,21 @@ describe('SettingsDialog', () => {
   it('lists the bricks with whether each is in service', () => {
     openSettings();
     expect(screen.getByRole('dialog', { name: 'Paramètres' })).toBeTruthy();
-    expect(screen.getByRole('switch', { name: 'Brique Retours des MRs en service' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('switch', { name: 'Brique Rapport en service' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('switch', { name: /Retours des MRs/ }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('switch', { name: /Rapport/ }).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByText('Exécutée par Atlas')).toBeTruthy();
   });
 
   it('asks the daemon for the change and shows why it refuses one', async () => {
     setBrickEnabled.mockRejectedValueOnce(new ApiError('/api/bricks/mr-watch/enabled', 422, 'le catalogue ne tiendrait plus'));
     openSettings();
-    fireEvent.click(screen.getByRole('switch', { name: 'Brique Retours des MRs en service' }));
+    fireEvent.click(screen.getByRole('switch', { name: /Retours des MRs/ }));
     expect(setBrickEnabled).toHaveBeenCalledWith('mr-watch', false);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('le catalogue ne tiendrait plus'));
+    // The refusal is told on the row it is about, and the switch keeps the focus.
+    expect(screen.getByRole('switch', { name: /Retours des MRs/ }).getAttribute('aria-describedby')).toBe('brick-mr-watch-error');
     setBrickEnabled.mockResolvedValueOnce(undefined);
-    fireEvent.click(screen.getByRole('switch', { name: 'Brique Rapport en service' }));
+    fireEvent.click(screen.getByRole('switch', { name: /Rapport/ }));
     expect(setBrickEnabled).toHaveBeenLastCalledWith('rapport', true);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
