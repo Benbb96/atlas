@@ -30,13 +30,14 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::contract::{
     BrickEnabledInput, BrickSummary, CatalogueDecisionInput, CreateAgentInput, DAEMON_NAME, DAEMON_VERSION,
     DaemonHealth, Issue, LanguageInput, MessageRole, PostMessageInput, ServerEvent, Snapshot, TerminalClientEvent,
-    TerminalServerEvent, parse_repo_note,
+    TerminalServerEvent, ToolView, parse_repo_note,
 };
 use crate::error::{Error, Result};
 use crate::mcp::McpServer;
 use crate::orchestrator::Orchestrator;
 use crate::service::{AgentService, Event, TerminalEvent};
 use crate::store::{MessageExtras, Store, to_agent_view};
+use crate::tools::ToolsProbe;
 
 pub struct ServerDeps {
     pub store: Store,
@@ -47,6 +48,8 @@ pub struct ServerDeps {
     pub token: String,
     /// Told when a client that owns the token asks the daemon to stop, such as the desktop shell.
     pub stop: Arc<Notify>,
+    /// The tools of the machine the settings show, checked each time they are asked.
+    pub tools: Arc<dyn ToolsProbe>,
 }
 
 type AppState = Arc<ServerDeps>;
@@ -262,6 +265,10 @@ async fn get_health() -> axum::Json<DaemonHealth> {
         name: DAEMON_NAME,
         version: DAEMON_VERSION,
     })
+}
+
+async fn check_tools(State(state): State<AppState>) -> axum::Json<Vec<ToolView>> {
+    axum::Json(state.tools.check().await)
 }
 
 async fn stop_daemon(State(state): State<AppState>) -> Response {
@@ -713,6 +720,7 @@ pub fn build_router(deps: ServerDeps) -> Router {
     let state = Arc::new(deps);
     let protected = Router::new()
         .route("/api/state", get(get_state))
+        .route("/api/tools", get(check_tools))
         .route("/api/daemon/stop", post(stop_daemon))
         .route("/api/agents", post(create_agent))
         .route("/api/agents/{id}/sessions", get(list_sessions))

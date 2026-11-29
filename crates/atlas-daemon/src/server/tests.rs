@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
 
 use super::*;
-use crate::contract::{AgentStatus, CreateAgentInput, RepoInput};
+use crate::contract::{AgentStatus, CreateAgentInput, RepoInput, ToolId, ToolState, ToolView};
 use crate::orchestrator::{ClaudeResult, ClaudeRun, ClaudeRunner};
 use crate::store::AgentRecord;
 use crate::testing::{Env, TOKEN, ids, settle};
@@ -56,12 +56,45 @@ fn factory() -> Factory {
         orchestrator,
         token: TOKEN.to_owned(),
         stop: Arc::clone(&stop),
+        tools: Arc::new(FakeTools),
     });
     Factory {
         env,
         router,
         stop,
         runs,
+    }
+}
+
+/// Claude Code and gh are set up, glab is signed out, caffeinate is missing.
+struct FakeTools;
+
+impl ToolsProbe for FakeTools {
+    fn check(&self) -> crate::tools::ToolsFuture {
+        Box::pin(async {
+            vec![
+                ToolView {
+                    id: ToolId::Claude,
+                    state: ToolState::Ready,
+                    detail: Some("2.1.0 (Claude Code)".to_owned()),
+                },
+                ToolView {
+                    id: ToolId::Caffeinate,
+                    state: ToolState::Unavailable,
+                    detail: None,
+                },
+                ToolView {
+                    id: ToolId::Gh,
+                    state: ToolState::Ready,
+                    detail: Some("github.com (octocat)".to_owned()),
+                },
+                ToolView {
+                    id: ToolId::Glab,
+                    state: ToolState::SignedOut,
+                    detail: None,
+                },
+            ]
+        })
     }
 }
 
@@ -328,6 +361,7 @@ mod rest_api {
             (Method::POST, "/api/notes".to_owned()),
             (Method::POST, "/api/orchestrator/reset".to_owned()),
             (Method::POST, "/api/messages".to_owned()),
+            (Method::GET, "/api/tools".to_owned()),
             (Method::GET, "/ws".to_owned()),
             (Method::GET, format!("/ws/terminal/{id}")),
             // The token is read in the address of a socket only, and must be the right one.
@@ -581,6 +615,20 @@ mod daemon_lifecycle {
     async fn names_itself_on_the_health_endpoint() {
         let answer = factory().get("/api/health").await;
         assert_eq!(answer.json(), json!({ "name": "atlas", "version": DAEMON_VERSION }));
+    }
+
+    #[tokio::test]
+    async fn tells_the_state_of_the_tools_it_relies_on() {
+        let answer = factory().get("/api/tools").await;
+        assert_eq!(
+            answer.json(),
+            json!([
+                { "id": "claude", "state": "ready", "detail": "2.1.0 (Claude Code)" },
+                { "id": "caffeinate", "state": "unavailable", "detail": null },
+                { "id": "gh", "state": "ready", "detail": "github.com (octocat)" },
+                { "id": "glab", "state": "signed-out", "detail": null },
+            ])
+        );
     }
 
     #[tokio::test]

@@ -24,6 +24,7 @@ use crate::server::{ServerDeps, build_router};
 use crate::service::{AgentService, DEFAULT_CLOSE_DELAY, ServiceDeps};
 use crate::store::Store;
 use crate::terminal::PtyLauncher;
+use crate::tools::MachineTools;
 use crate::workflow::workflow_issues;
 
 /// Longest the daemon waits for its clients to hang up once asked to stop.
@@ -205,6 +206,10 @@ pub async fn run(home: PathBuf) -> anyhow::Result<()> {
         orchestrator,
         token,
         stop: Arc::clone(&stop),
+        tools: Arc::new(MachineTools {
+            environment: process_env(),
+            claude_command: config.claude_command.clone(),
+        }),
     });
 
     let supervisor = service.clone();

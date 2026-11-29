@@ -282,6 +282,19 @@ export type TerminalClientEvent = { "type": "input", data: string, } | { "type":
 export type DaemonHealth = { name: string, version: string, };
 
 /**
+ * A tool of the machine Atlas relies on, as `GET /api/tools` checks it.
+ */
+export type ToolId = "claude" | "caffeinate" | "gh" | "glab";
+
+export type ToolState = "ready" | "signed-out" | "unavailable" | "unsupported";
+
+export type ToolView = { id: ToolId, state: ToolState, 
+/**
+ * What the tool said: its version, the accounts it holds, or why it fails.
+ */
+detail: string | null, };
+
+/**
  * A project Atlas can launch agents in.
  */
 export type RepoView = { name: string, path: string, 

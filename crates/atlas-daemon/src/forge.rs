@@ -6,17 +6,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 use crate::contract::{Forge, MergeRequestState, PipelineState};
 use crate::language::tr;
-use crate::process_tree::in_own_group;
+use crate::tools::{first_line, run_tool};
 
 /// A forge tool that has not answered by then waits for something it will never get, such as a login.
 const CLI_TIMEOUT: Duration = Duration::from_secs(60);
@@ -199,51 +196,9 @@ async fn run_cli(
     args: &[&str],
     stdin: Option<String>,
 ) -> Result<Value, String> {
-    let resolved = foundry_pty::resolve_command(
-        program,
-        environment.iter().map(|(key, value)| (key.as_str(), value.as_str())),
-    );
-    let mut command = Command::new(&resolved.file);
-    let spawned = in_own_group(&mut command)
-        .args(&resolved.prefix)
-        .args(args)
-        .env_clear()
-        .envs(environment.iter().cloned())
-        // Never a prompt nobody would see: a tool that needs a login fails instead.
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("NO_PROMPT", "1")
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = spawned.map_err(|error| {
-        tr!(
-            "{program} introuvable ou impossible à lancer : {error}",
-            "{program} not found or could not be started: {error}"
-        )
-    })?;
-    if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
-        input
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|error| tr!("{program} : {error}", "{program}: {error}"))?;
-    }
-    let output = tokio::time::timeout(CLI_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| tr!("{program} ne répond pas", "{program} does not answer"))?
-        .map_err(|error| tr!("{program} : {error}", "{program}: {error}"))?;
+    let output = run_tool(environment, program, args, stdin, CLI_TIMEOUT).await?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = [stderr.trim(), stdout.trim()]
-            .into_iter()
-            .find(|text| !text.is_empty())
-            .unwrap_or_default()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let detail = first_line(&output);
         return Err(tr!("{program} a échoué : {detail}", "{program} failed: {detail}"));
     }
     serde_json::from_slice(&output.stdout).map_err(|_| unexpected_answer(program))

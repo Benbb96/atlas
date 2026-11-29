@@ -33,6 +33,7 @@ mod setup;
 mod store;
 mod terminal;
 mod text;
+mod tools;
 mod workflow;
 
 mod embedded {

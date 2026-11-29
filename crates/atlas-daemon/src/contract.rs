@@ -576,6 +576,43 @@ pub struct DaemonHealth {
     pub version: &'static str,
 }
 
+/// A tool of the machine Atlas relies on, as `GET /api/tools` checks it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolId {
+    /// Claude Code, which runs every session and the orchestrator.
+    Claude,
+    /// Keeps the machine awake while agents work.
+    Caffeinate,
+    /// Reads and answers the merge requests of GitHub.
+    Gh,
+    /// Reads and answers the merge requests of GitLab.
+    Glab,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolState {
+    Ready,
+    /// Installed, but signed in to no host: a forge tool that cannot read anything.
+    SignedOut,
+    /// Not found, or it fails to start.
+    Unavailable,
+    /// The tool does not exist on this system.
+    Unsupported,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolView {
+    pub id: ToolId,
+    pub state: ToolState,
+    /// What the tool said: its version, the accounts it holds, or why it fails.
+    pub detail: Option<String>,
+}
+
 /// A project Atlas can launch agents in.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1211,6 +1248,9 @@ mod tests {
             declare::<TerminalServerEvent>(&config),
             declare::<TerminalClientEvent>(&config),
             declare::<DaemonHealth>(&config),
+            declare::<ToolId>(&config),
+            declare::<ToolState>(&config),
+            declare::<ToolView>(&config),
             declare::<RepoView>(&config),
             declare::<PostMessageInput>(&config),
         ];
