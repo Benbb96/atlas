@@ -59,6 +59,9 @@ fn default_config_yaml() -> &'static str {
     }
 }
 
+/// The longest delay a setting may ask for: thirty days.
+const MAX_DELAY_SECONDS: u64 = 30 * 24 * 3600;
+
 /// A problem in a file the master edits, worded so a typo is fixed without reading a stack trace.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -186,6 +189,21 @@ impl AtlasConfig {
             "orchestratorTimeoutSeconds",
             &tr!("entier positif attendu", "positive integer expected"),
         );
+        // A larger delay overflows the clock of the daemon, and the task holding it panics.
+        for (key, seconds) in [
+            ("supervisorIntervalSeconds", self.supervisor_interval_seconds),
+            ("approvalTimeoutSeconds", self.approval_timeout_seconds),
+            ("orchestratorTimeoutSeconds", self.orchestrator_timeout_seconds),
+        ] {
+            require(
+                seconds <= MAX_DELAY_SECONDS,
+                key,
+                &tr!(
+                    "{MAX_DELAY_SECONDS} secondes au plus",
+                    "{MAX_DELAY_SECONDS} seconds at most"
+                ),
+            );
+        }
         let has_steps = !self.default_steps.is_empty() && self.default_steps.iter().all(|step| !step.is_empty());
         require(
             has_steps,
@@ -288,6 +306,16 @@ mod tests {
         assert_eq!(
             error.0,
             "config.yml est invalide :\n  - defaultSteps : au moins une brique\n  - repos.0.name : nom : lettres, chiffres, point, tiret, souligné"
+        );
+    }
+
+    #[test]
+    fn refuses_a_delay_the_clock_cannot_hold() {
+        let error = parse_config("supervisorIntervalSeconds: 18446744073709551615\n", "config.yml").expect_err("delay");
+        assert!(
+            error.0.contains("supervisorIntervalSeconds : 2592000 secondes au plus"),
+            "{}",
+            error.0
         );
     }
 
