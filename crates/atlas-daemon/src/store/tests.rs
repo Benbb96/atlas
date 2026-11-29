@@ -130,6 +130,7 @@ fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
     let patch = StepPatch {
         output: Some(Some(output)),
         usage: Some(Some(usage)),
+        tool_calls: Some(Some(17)),
         findings: Some(Some(2)),
         ..StepPatch::default()
     };
@@ -139,7 +140,36 @@ fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
         step.output.as_ref().expect("output").keys().collect::<Vec<_>>(),
         ["zeta", "alpha"]
     );
-    assert_eq!((step.usage, step.findings), (Some(usage), Some(2)));
+    assert_eq!(
+        (step.usage, step.tool_calls, step.findings),
+        (Some(usage), Some(17), Some(2))
+    );
+}
+
+#[test]
+fn opens_a_registry_whose_steps_never_counted_their_tool_calls() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("atlas.db");
+    let agent_id = {
+        let store = Store::open(&path, TestClock::new().clock()).expect("store");
+        store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent").id
+    };
+    Connection::open(&path)
+        .expect("db")
+        .execute_batch("ALTER TABLE agent_steps DROP COLUMN tool_calls")
+        .expect("earlier schema");
+    let store = Store::open(&path, TestClock::new().clock()).expect("migrated");
+    let step_id = store.require_agent(&agent_id).expect("agent").steps[0].id.clone();
+    assert_eq!(store.require_agent(&agent_id).expect("agent").steps[0].tool_calls, None);
+    let patch = StepPatch {
+        tool_calls: Some(Some(3)),
+        ..StepPatch::default()
+    };
+    store.update_step(&step_id, patch).expect("patch");
+    assert_eq!(
+        store.require_agent(&agent_id).expect("agent").steps[0].tool_calls,
+        Some(3)
+    );
 }
 
 #[test]

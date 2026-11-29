@@ -31,7 +31,15 @@ pass: number, model: string, startedAt: string | null, endedAt: string | null,
 /**
  * Milliseconds spent waiting for the master during the step.
  */
-waitMs: number, usage: StepUsage | null, };
+waitMs: number, usage: StepUsage | null, 
+/**
+ * Tools called during the step, its subagents included; none until the step is closed.
+ */
+toolCalls: number | null, 
+/**
+ * Review steps: findings at the threshold reported by the pass.
+ */
+findings: number | null, };
 
 export type AgentReport = { 
 /**

@@ -112,6 +112,10 @@ pub struct AgentStepView {
     /// Milliseconds spent waiting for the master during the step.
     pub wait_ms: i64,
     pub usage: Option<StepUsage>,
+    /// Tools called during the step, its subagents included; none until the step is closed.
+    pub tool_calls: Option<u32>,
+    /// Review steps: findings at the threshold reported by the pass.
+    pub findings: Option<u32>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -834,6 +838,7 @@ mod tests {
             cache_read_tokens: 5600,
             cache_write_tokens: 78,
         });
+        record.steps[0].tool_calls = Some(42);
         record.steps[0]
             .output
             .get_or_insert_default()

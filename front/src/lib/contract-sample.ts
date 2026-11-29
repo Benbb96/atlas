@@ -95,7 +95,9 @@ export const contractSample = {
                   "outputTokens": 340,
                   "cacheReadTokens": 5600,
                   "cacheWriteTokens": 78
-                }
+                },
+                "toolCalls": 42,
+                "findings": null
               },
               {
                 "id": "s2",
@@ -107,7 +109,9 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null
               },
               {
                 "id": "s3",
@@ -119,7 +123,9 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null
               },
               {
                 "id": "s4",
@@ -131,7 +137,9 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": "2026-01-01T11:00:00.000Z",
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null
               },
               {
                 "id": "s5",
@@ -143,7 +151,9 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": "2026-01-01T11:30:00.000Z",
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null
               },
               {
                 "id": "s6",
@@ -155,7 +165,9 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null
               },
               {
                 "id": "s7",
@@ -167,7 +179,9 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null
               }
             ],
             "status": "working",
@@ -273,7 +287,9 @@ export const contractSample = {
               "outputTokens": 340,
               "cacheReadTokens": 5600,
               "cacheWriteTokens": 78
-            }
+            },
+            "toolCalls": 42,
+            "findings": null
           },
           {
             "id": "s2",
@@ -285,7 +301,9 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null
           },
           {
             "id": "s3",
@@ -297,7 +315,9 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null
           },
           {
             "id": "s4",
@@ -309,7 +329,9 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": "2026-01-01T11:00:00.000Z",
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null
           },
           {
             "id": "s5",
@@ -321,7 +343,9 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": "2026-01-01T11:30:00.000Z",
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null
           },
           {
             "id": "s6",
@@ -333,7 +357,9 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null
           },
           {
             "id": "s7",
@@ -345,7 +371,9 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null
           }
         ],
         "status": "working",

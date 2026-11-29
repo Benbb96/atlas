@@ -532,7 +532,7 @@ mod moving_through_the_workflow {
         let session_id = agent.live_session_id.clone().expect("session");
         let project = env.claude_dir.join("projects/-repo");
         std::fs::create_dir_all(&project).expect("transcripts");
-        let line = r#"{"type":"assistant","timestamp":"2026-01-01T10:04:00.000Z","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}}"#;
+        let line = r#"{"type":"assistant","timestamp":"2026-01-01T10:04:00.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read"}],"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}}"#;
         std::fs::write(project.join(format!("{session_id}.jsonl")), line).expect("transcript");
         env.clock.advance_minutes(8);
         env.close_step(&agent.id).await;
@@ -550,6 +550,7 @@ mod moving_through_the_workflow {
                 cache_write_tokens: 40
             })
         );
+        assert_eq!(qualification.tool_calls, Some(1));
         assert_eq!(qualification.head_sha, Some(git(&env.repo, &["rev-parse", "HEAD"])));
         let output = qualification.output.expect("output");
         assert_eq!(output["need"], "need de qualification");
