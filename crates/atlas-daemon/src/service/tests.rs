@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::sessions::{PASTE_SUBMIT_DELAY, quote_argument};
 use super::steps::field_text;
@@ -1514,16 +1514,33 @@ mod the_stop_hook {
         for _ in 0..3 {
             assert!(
                 env.service
-                    .on_stop(&agent.id)
+                    .on_stop(&agent.id, &json!({}))
                     .expect("stop")
                     .expect("refused")
                     .starts_with("Your Atlas step is not closed")
             );
         }
-        assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
         // Any sign of progress gives the agent its chances back.
         env.service.next_step(&agent.id).expect("brief");
-        assert!(env.service.on_stop(&agent.id).expect("stop").is_some());
+        assert!(env.service.on_stop(&agent.id, &json!({})).expect("stop").is_some());
+    }
+
+    #[tokio::test]
+    async fn lets_an_agent_stop_to_wait_for_its_background_tasks() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        let waiting = json!({ "background_tasks": [
+            { "id": "t1", "type": "subagent", "status": "running", "agent_type": "minos" },
+            { "id": "t2", "type": "shell", "status": "completed", "command": "cargo test" },
+        ] });
+        for _ in 0..5 {
+            assert_eq!(env.service.on_stop(&agent.id, &waiting).expect("stop"), None);
+        }
+        assert_eq!(env.agent(&agent.id).stop_blocks, 0);
+        // Once they are all finished, the turn that ends leaves the step open again.
+        let finished = json!({ "background_tasks": [{ "id": "t1", "type": "subagent", "status": "completed" }] });
+        assert!(env.service.on_stop(&agent.id, &finished).expect("stop").is_some());
     }
 
     #[tokio::test]
@@ -1531,7 +1548,7 @@ mod the_stop_hook {
         let env = Env::new();
         let agent = env.launch_default().await;
         env.service.ask_user(&agent.id, "Question").expect("ask");
-        assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
+        assert_eq!(env.service.on_stop(&agent.id, &json!({})).expect("stop"), None);
     }
 }
 
