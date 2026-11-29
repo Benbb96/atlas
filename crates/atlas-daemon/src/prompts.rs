@@ -123,7 +123,13 @@ pub fn command_prompt(agent: &AgentRecord, step: &StepRecord, brick: &Brick, com
             ("failOn", &fail_on.join(", ")),
             ("passNote", &pass_note),
             ("repos", &linked_repos_line(agent, since)),
-            ("mrUrl", agent.mr_url.as_deref().unwrap_or_default()),
+            (
+                "mrUrl",
+                agent
+                    .merge_requests
+                    .first()
+                    .map_or("", |merge_request| &merge_request.url),
+            ),
         ],
     )
 }
@@ -169,9 +175,12 @@ pub fn step_brief(agent: &AgentRecord, step: &StepRecord, brick: &Brick) -> Stri
         format!("Workflow: {}", describe_path(agent)),
     ];
     lines.extend(agent.workspaces.iter().map(other_workspace_line));
-    if let Some(mr_url) = agent.mr_url.as_deref().filter(|url| !url.is_empty()) {
-        lines.push(format!("Merge request: {mr_url}"));
-    }
+    lines.extend(
+        agent
+            .merge_requests
+            .iter()
+            .map(|merge_request| format!("Merge request: {}", merge_request.url)),
+    );
     if agent.branch.is_empty() && brick.requires_clean_tree {
         lines.extend([String::new(), NO_BRANCH_NOTICE.to_owned()]);
     }

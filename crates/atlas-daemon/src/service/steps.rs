@@ -14,6 +14,7 @@ use crate::claude::read_activity;
 use crate::clock::{elapsed_ms, iso};
 use crate::contract::{AgentStatus, MessageAction, MessageKind, StepOutput, StepState};
 use crate::error::{Error, Result, refuse};
+use crate::forge::merge_request_urls;
 use crate::language::tr;
 use crate::prompts::{NO_BRANCH_NOTICE, step_brief};
 use crate::store::{AgentPatch, AgentRecord, NewStep, StepPatch, StepRecord};
@@ -60,6 +61,31 @@ pub struct CompleteStepInput {
     pub fields: HashMap<String, FieldValue>,
     #[serde(default)]
     pub findings_above_threshold: Option<u32>,
+}
+
+/// Fields of a step that hand over the merge requests it opened: the main one, then the others.
+const MERGE_REQUEST_FIELDS: [&str; 2] = ["mrUrl", "otherMrs"];
+
+/// The merge requests a closed step says it opened. The main field may be a link of a forge Atlas
+/// does not read: it is kept as long as it is a link; in the others only known forges are found.
+fn opened_merge_requests(output: &StepOutput) -> Vec<String> {
+    let mut urls = Vec::new();
+    for field in MERGE_REQUEST_FIELDS {
+        let Some(text) = output.get(field) else {
+            continue;
+        };
+        let found = merge_request_urls(text);
+        let text = text.trim();
+        if found.is_empty()
+            && field == MERGE_REQUEST_FIELDS[0]
+            && text.starts_with("http")
+            && !text.contains(char::is_whitespace)
+        {
+            urls.push(text.to_owned());
+        }
+        urls.extend(found.into_iter().filter(|url| !urls.contains(url)).collect::<Vec<_>>());
+    }
+    urls
 }
 
 fn plural(count: u32) -> &'static str {
@@ -244,7 +270,7 @@ impl AgentService {
         for later in before.upcoming_steps() {
             self.brick(&later.brick_id)?;
         }
-        let opened_mr = output.get("mrUrl").filter(|url| !url.is_empty()).cloned();
+        let opened_mrs = opened_merge_requests(&output);
         self.store().update_step(
             &step.id,
             StepPatch {
@@ -266,15 +292,7 @@ impl AgentService {
                 ..StepPatch::default()
             },
         )?;
-        if let Some(mr_url) = opened_mr {
-            self.update(
-                agent_id,
-                AgentPatch {
-                    mr_url: Some(Some(mr_url)),
-                    ..AgentPatch::default()
-                },
-            )?;
-        }
+        self.store().add_merge_requests(agent_id, &opened_mrs)?;
 
         let hold_reason = match (looping_review(brick), findings) {
             (Some(review), Some(findings)) => self.apply_review_outcome(agent_id, &step, brick, review, findings)?,
@@ -407,12 +425,12 @@ impl AgentService {
             } else {
                 tr!("{} est terminé", "{} is done", agent.ticket_ref)
             };
-            let open = match done.mr_url {
-                Some(url) => MessageAction::Link {
+            let open = match done.merge_requests.as_slice() {
+                [only] => MessageAction::Link {
                     label: tr!("Ouvrir la MR", "Open the MR"),
-                    url,
+                    url: only.url.clone(),
                 },
-                None => MessageAction::Session,
+                _ => MessageAction::Session,
             };
             let text = match hold_reason {
                 Some(reason) => tr!("{what}, mais {reason}.", "{what}, but {reason}."),

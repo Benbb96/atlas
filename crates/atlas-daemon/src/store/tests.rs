@@ -6,6 +6,7 @@
 use super::*;
 use crate::clock::tests::TestClock;
 use crate::contract::REPORT_FIELD;
+use crate::testing::ids;
 
 pub(crate) fn step(brick_id: &str, state: StepState) -> NewStep {
     NewStep {
@@ -453,9 +454,9 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
                    note TEXT, stop_blocks INTEGER NOT NULL DEFAULT 0, last_summary TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
                  CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL,
                    step_id TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, outcome TEXT);
-                 INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, step_id, status, step_started_at, last_summary, created_at, updated_at)
-                   VALUES ('a1', 'SHOP-1', 'Old', '/repos/shop', '/wt', 'feat/x', 'tests', 'working', '2025-01-01T00:00:00.000Z', 'done so far', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
-                          ('a2', 'SHOP-2', 'Gone', '/repos/shop', '/wt2', 'feat/y', 'verification', 'done', '2025-01-01T00:00:00.000Z', NULL, '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
+                 INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, step_id, status, step_started_at, last_summary, mr_url, created_at, updated_at)
+                   VALUES ('a1', 'SHOP-1', 'Old', '/repos/shop', '/wt', 'feat/x', 'tests', 'working', '2025-01-01T00:00:00.000Z', 'done so far', NULL, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                          ('a2', 'SHOP-2', 'Gone', '/repos/shop', '/wt2', 'feat/y', 'verification', 'done', '2025-01-01T00:00:00.000Z', NULL, 'https://gitlab.com/team/shop/-/merge_requests/2', '2025-01-02T00:00:00.000Z', '2025-01-02T00:00:00.000Z');
                  INSERT INTO sessions VALUES ('s1', 'a1', 'reviewer', 'opus', 'review', '2025-01-01T00:00:00.000Z', NULL, NULL),
                                              ('s2', 'a1', 'author', 'sonnet', 'tests', '2025-01-01T00:00:00.000Z', NULL, NULL);",
             )
@@ -491,6 +492,14 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
     assert_eq!(agent.feature, None);
     let done = store.require_agent("a2").expect("done");
     assert_eq!((done.step_id.as_str(), done.steps[5].state), ("ship", StepState::Done));
+    // The single merge request of an earlier version moves to the table of all of them.
+    let urls: Vec<&str> = done
+        .merge_requests
+        .iter()
+        .map(|merge_request| merge_request.url.as_str())
+        .collect();
+    assert_eq!(urls, ["https://gitlab.com/team/shop/-/merge_requests/2"]);
+    assert!(agent.merge_requests.is_empty());
     let groups: Vec<String> = store
         .list_sessions("a1")
         .expect("sessions")
@@ -502,6 +511,30 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
     drop(store);
     let reopened = Store::open(&path, TestClock::new().clock()).expect("reopen");
     assert_eq!(reopened.require_agent("a1").expect("agent").steps.len(), 6);
+    assert_eq!(reopened.require_agent("a2").expect("done").merge_requests.len(), 1);
+}
+
+#[test]
+fn records_each_merge_request_of_an_agent_once() {
+    let (store, _) = store();
+    let agent = store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent");
+    let urls = ids(&[
+        "https://github.com/cairn/shop/pull/1",
+        "https://gitlab.com/team/api/-/merge_requests/2",
+    ]);
+    assert_eq!(
+        store.add_merge_requests(&agent.id, &urls[..1]).expect("first"),
+        urls[..1]
+    );
+    assert_eq!(store.add_merge_requests(&agent.id, &urls).expect("both"), urls[1..]);
+    let recorded: Vec<String> = store
+        .require_agent(&agent.id)
+        .expect("agent")
+        .merge_requests
+        .into_iter()
+        .map(|merge_request| merge_request.url)
+        .collect();
+    assert_eq!(recorded, urls);
 }
 
 #[test]

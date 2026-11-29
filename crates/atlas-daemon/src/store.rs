@@ -66,6 +66,12 @@ pub struct ExtraWorkspace {
     pub base_branch: String,
 }
 
+/// A merge request of an agent: the link is all the registry needs to find it again on its forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRequestRecord {
+    pub url: String,
+}
+
 /// What goes with the text of a chat message.
 #[derive(Debug, Clone, Default)]
 pub struct MessageExtras {
@@ -95,7 +101,7 @@ pub struct AgentRecord {
     /// Milliseconds spent waiting for the master during the current step, excluded from thresholds.
     pub step_wait_ms: i64,
     pub waiting_since: Option<String>,
-    pub mr_url: Option<String>,
+    pub merge_requests: Vec<MergeRequestRecord>,
     pub live_session_id: Option<String>,
     pub approval_requested: bool,
     pub threshold_alerted: bool,
@@ -145,7 +151,6 @@ pub struct AgentPatch {
     pub step_started_at: Option<String>,
     pub step_wait_ms: Option<i64>,
     pub waiting_since: Option<Option<String>>,
-    pub mr_url: Option<Option<String>>,
     pub live_session_id: Option<Option<String>>,
     pub approval_requested: Option<bool>,
     pub threshold_alerted: Option<bool>,
@@ -284,6 +289,12 @@ fn steps_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<StepRecord>
         .collect()
 }
 
+fn merge_requests_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<MergeRequestRecord>> {
+    db.prepare("SELECT * FROM merge_requests WHERE agent_id = ? ORDER BY created_at, rowid")?
+        .query_map([agent_id], |row| Ok(MergeRequestRecord { url: row.get("url")? }))?
+        .collect()
+}
+
 fn workspaces_of(db: &Connection, agent_id: &str) -> rusqlite::Result<Vec<ExtraWorkspace>> {
     db.prepare("SELECT * FROM agent_workspaces WHERE agent_id = ? ORDER BY created_at, rowid")?
         .query_map([agent_id], |row| {
@@ -324,8 +335,9 @@ fn skip_unreadable<T>(row: rusqlite::Result<T>, kind: &str, id: &str) -> rusqlit
 fn agent_of(db: &Connection, id: &str) -> rusqlite::Result<Option<AgentRecord>> {
     let steps = steps_of(db, id)?;
     let workspaces = workspaces_of(db, id)?;
+    let merge_requests = merge_requests_of(db, id)?;
     db.query_row(&format!("{SELECT_AGENTS} WHERE agents.id = ?"), [id], |row| {
-        to_agent(row, steps, workspaces)
+        to_agent(row, steps, workspaces, merge_requests)
     })
     .optional()
 }
@@ -389,8 +401,8 @@ impl Store {
             // The agent and its steps go together: an agent without steps is one nobody can move.
             let transaction = db.unchecked_transaction()?;
             db.execute(
-                "INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, base_branch, step_id, status, step_started_at, note, owns_worktree, mr_url, feature_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, base_branch, step_id, status, step_started_at, note, owns_worktree, feature_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?)",
                 params![
                     id,
                     input.ticket_ref,
@@ -403,13 +415,18 @@ impl Store {
                     stamp,
                     input.note,
                     input.owns_worktree,
-                    input.mr_url,
                     input.feature_id,
                     stamp,
                     stamp
                 ],
             )?;
             insert_steps(&db, &id, &input.steps, 0, &stamp)?;
+            if let Some(url) = &input.mr_url {
+                db.execute(
+                    "INSERT INTO merge_requests (agent_id, url, created_at) VALUES (?, ?, ?)",
+                    params![id, url, stamp],
+                )?;
+            }
             transaction.commit()?;
         }
         self.require_agent(&id)
@@ -456,6 +473,23 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Records the merge requests of an agent it does not know yet; returns the new ones, in order.
+    pub fn add_merge_requests(&self, agent_id: &str, urls: &[String]) -> Result<Vec<String>> {
+        let stamp = self.stamp();
+        let db = self.db();
+        let mut added = Vec::new();
+        for url in urls {
+            let inserted = db.execute(
+                "INSERT OR IGNORE INTO merge_requests (agent_id, url, created_at) VALUES (?, ?, ?)",
+                params![agent_id, url, stamp],
+            )?;
+            if inserted > 0 {
+                added.push(url.clone());
+            }
+        }
+        Ok(added)
     }
 
     pub fn get_agent(&self, id: &str) -> Result<Option<AgentRecord>> {
@@ -524,9 +558,6 @@ impl Store {
         }
         if let Some(value) = patch.waiting_since {
             set("waiting_since = ?", text(value));
-        }
-        if let Some(value) = patch.mr_url {
-            set("mr_url = ?", text(value));
         }
         if let Some(value) = patch.live_session_id {
             set("live_session_id = ?", text(value));

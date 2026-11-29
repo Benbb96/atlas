@@ -152,6 +152,43 @@ pub struct FeatureView {
     pub epic_ref: Option<String>,
 }
 
+/// A forge Atlas reads merge requests from.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Forge {
+    Github,
+    Gitlab,
+}
+
+impl Forge {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Github, Self::Gitlab]
+            .into_iter()
+            .find(|forge| forge.as_str() == value)
+    }
+}
+
+/// A merge request of an agent, as the board shows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeRequestView {
+    pub url: String,
+    /// None for a link of a forge Atlas does not read: it is only shown.
+    pub forge: Option<Forge>,
+    /// Path of the project on the forge, or the host of a forge Atlas does not read.
+    pub project: String,
+    pub number: Option<u64>,
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,7 +213,8 @@ pub struct AgentView {
     pub step_started_at: String,
     /// ISO date the agent started waiting, none when not waiting.
     pub waiting_since: Option<String>,
-    pub mr_url: Option<String>,
+    /// Merge requests the agent opened or was given, one per repository, in the order they came.
+    pub merge_requests: Vec<MergeRequestView>,
     /// Session currently attached to the agent's terminal, none when closed.
     pub live_session_id: Option<String>,
     /// Latest rendering written for the master, shown without reopening the session.
@@ -1041,6 +1079,8 @@ mod tests {
             declare::<AgentStepView>(&config),
             declare::<AgentReport>(&config),
             declare::<FeatureView>(&config),
+            declare::<Forge>(&config),
+            declare::<MergeRequestView>(&config),
             declare::<AgentView>(&config),
             declare::<SessionView>(&config),
             declare::<MessageKind>(&config),

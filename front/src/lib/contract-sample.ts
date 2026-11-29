@@ -222,7 +222,14 @@ export const contractSample = {
             "statusReason": null,
             "stepStartedAt": "2026-01-01T11:30:00.000Z",
             "waitingSince": null,
-            "mrUrl": "https://forge.test/mr/4",
+            "mergeRequests": [
+              {
+                "url": "https://forge.test/mr/4",
+                "forge": null,
+                "project": "forge.test",
+                "number": null
+              }
+            ],
             "liveSessionId": null,
             "report": {
               "stepName": "Qualification",
@@ -454,7 +461,14 @@ export const contractSample = {
         "statusReason": null,
         "stepStartedAt": "2026-01-01T11:30:00.000Z",
         "waitingSince": null,
-        "mrUrl": "https://forge.test/mr/4",
+        "mergeRequests": [
+          {
+            "url": "https://forge.test/mr/4",
+            "forge": null,
+            "project": "forge.test",
+            "number": null
+          }
+        ],
         "liveSessionId": null,
         "report": {
           "stepName": "Qualification",

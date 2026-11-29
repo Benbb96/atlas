@@ -16,6 +16,7 @@ pub mod contract;
 pub mod daemon;
 mod error;
 mod files;
+mod forge;
 pub mod hook;
 mod keep_awake;
 mod language;

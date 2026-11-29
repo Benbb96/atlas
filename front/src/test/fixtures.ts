@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { AgentStepView, AgentView } from '@/lib/contract';
+import type { AgentStepView, AgentView, MergeRequestView } from '@/lib/contract';
 
 export function makeStep(overrides: Partial<AgentStepView> = {}): AgentStepView {
   return {
@@ -38,12 +38,22 @@ export function makeAgent(overrides: Partial<AgentView> = {}): AgentView {
     statusReason: null,
     stepStartedAt: '2026-11-22T20:00:00.000Z',
     waitingSince: null,
-    mrUrl: null,
+    mergeRequests: [],
     liveSessionId: 'session-1',
     report: null,
     feature: null,
     createdAt: '2026-11-22T20:00:00.000Z',
     updatedAt: '2026-11-22T20:00:00.000Z',
+    ...overrides,
+  };
+}
+
+export function makeMergeRequest(overrides: Partial<MergeRequestView> = {}): MergeRequestView {
+  return {
+    url: 'https://gitlab.com/team/proj/-/merge_requests/12',
+    forge: 'gitlab',
+    project: 'team/proj',
+    number: 12,
     ...overrides,
   };
 }

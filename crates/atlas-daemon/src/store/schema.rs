@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS agents (
   step_started_at TEXT NOT NULL,
   step_wait_ms INTEGER NOT NULL DEFAULT 0,
   waiting_since TEXT,
+  -- Read only to move the merge request of an earlier version into merge_requests.
   mr_url TEXT,
   live_session_id TEXT,
   approval_requested INTEGER NOT NULL DEFAULT 0,
@@ -85,6 +86,12 @@ CREATE TABLE IF NOT EXISTS agent_workspaces (
   branch TEXT NOT NULL,
   base_branch TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS merge_requests (
+  agent_id TEXT NOT NULL REFERENCES agents(id),
+  url TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (agent_id, url)
 );
 CREATE TABLE IF NOT EXISTS orchestrator_runs (
   id TEXT PRIMARY KEY,
@@ -279,6 +286,12 @@ pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
         // Sessions of the single workflow: authors kept one session, reviewers a fresh one per pass.
         db.execute_batch("UPDATE sessions SET group_id = CASE role WHEN 'reviewer' THEN 'review' ELSE 'build' END")?;
     }
+    // The single merge request an agent had moves to the table that holds all of them.
+    db.execute_batch(
+        "INSERT OR IGNORE INTO merge_requests (agent_id, url, created_at)
+           SELECT id, mr_url, updated_at FROM agents WHERE mr_url IS NOT NULL AND mr_url != '';
+         UPDATE agents SET mr_url = NULL WHERE mr_url IS NOT NULL;",
+    )?;
     transaction.commit()?;
     migrate_legacy_agents(db)
 }

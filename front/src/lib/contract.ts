@@ -70,6 +70,24 @@ export type FeatureView = { id: string, title: string,
  */
 epicRef: string | null, };
 
+/**
+ * A forge Atlas reads merge requests from.
+ */
+export type Forge = "github" | "gitlab";
+
+/**
+ * A merge request of an agent, as the board shows it.
+ */
+export type MergeRequestView = { url: string, 
+/**
+ * None for a link of a forge Atlas does not read: it is only shown.
+ */
+forge: Forge | null, 
+/**
+ * Path of the project on the forge, or the host of a forge Atlas does not read.
+ */
+project: string, number: number | null, };
+
 export type AgentView = { id: string, ticketRef: string, title: string, 
 /**
  * Name of the project the agent works in: the declared one, else the repository folder.
@@ -94,7 +112,11 @@ stepStartedAt: string,
 /**
  * ISO date the agent started waiting, none when not waiting.
  */
-waitingSince: string | null, mrUrl: string | null, 
+waitingSince: string | null, 
+/**
+ * Merge requests the agent opened or was given, one per repository, in the order they came.
+ */
+mergeRequests: Array<MergeRequestView>, 
 /**
  * Session currently attached to the agent's terminal, none when closed.
  */

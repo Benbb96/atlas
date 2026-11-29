@@ -678,6 +678,42 @@ mod moving_through_the_workflow {
     }
 
     #[tokio::test]
+    async fn keeps_every_merge_request_a_ship_opens_across_its_repositories() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        env.walk_to(&agent.id, "ship").await;
+        let input = env.fields_for(
+            "ship",
+            &[
+                ("mrUrl", "https://gitlab.com/team/shop/-/merge_requests/7"),
+                (
+                    "otherMrs",
+                    "- api: https://github.com/cairn/api/pull/3\n- again https://gitlab.com/team/shop/-/merge_requests/7",
+                ),
+            ],
+        );
+        env.service.complete_step(&agent.id, input).await.expect("ship");
+        let urls: Vec<String> = env
+            .agent(&agent.id)
+            .merge_requests
+            .into_iter()
+            .map(|merge_request| merge_request.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://gitlab.com/team/shop/-/merge_requests/7",
+                "https://github.com/cairn/api/pull/3"
+            ]
+        );
+        // Several merge requests: the master picks one from the session, not from a single link.
+        assert_eq!(
+            env.last_message().actions,
+            [MessageAction::Session, MessageAction::Archive]
+        );
+    }
+
+    #[tokio::test]
     async fn delivers_the_work_when_the_last_step_closes_with_the_merge_request() {
         let env = Env::new();
         let agent = env.launch_default().await;
@@ -690,7 +726,12 @@ mod moving_through_the_workflow {
         assert!(ship_session.is_killed());
         let delivered = env.agent(&agent.id);
         assert_eq!((delivered.status, delivered.live_session_id), (AgentStatus::Done, None));
-        assert_eq!(delivered.mr_url.as_deref(), Some("https://gitlab.example/mr/1"));
+        let urls: Vec<&str> = delivered
+            .merge_requests
+            .iter()
+            .map(|merge_request| merge_request.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://gitlab.example/mr/1"]);
         let message = env.last_message();
         assert_eq!(message.text, "La MR de PROJ-224 est ouverte et attend votre relecture.");
         let open_mr = MessageAction::Link {

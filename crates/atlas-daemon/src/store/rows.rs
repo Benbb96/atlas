@@ -9,11 +9,12 @@ use std::path::Path;
 use rusqlite::Row;
 
 use crate::contract::{
-    AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, FeatureView, MessageAction, MessageKind,
-    MessageRole, REPORT_FIELD, RepoView, SessionView, StepField, StepState, StepUsage,
+    AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, FeatureView, MergeRequestView, MessageAction,
+    MessageKind, MessageRole, REPORT_FIELD, RepoView, SessionView, StepField, StepState, StepUsage,
 };
+use crate::forge::parse_merge_request_url;
 
-use super::{AgentRecord, ExtraWorkspace, StepRecord};
+use super::{AgentRecord, ExtraWorkspace, MergeRequestRecord, StepRecord};
 
 fn invalid(column: &str, value: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnName(tr!(
@@ -69,6 +70,7 @@ pub(super) fn to_agent(
     row: &Row<'_>,
     steps: Vec<StepRecord>,
     workspaces: Vec<ExtraWorkspace>,
+    merge_requests: Vec<MergeRequestRecord>,
 ) -> rusqlite::Result<AgentRecord> {
     let repo_path: String = row.get("repo_path")?;
     let status: String = row.get("status")?;
@@ -91,7 +93,7 @@ pub(super) fn to_agent(
         step_started_at: row.get("step_started_at")?,
         step_wait_ms: row.get("step_wait_ms")?,
         waiting_since: row.get("waiting_since")?,
-        mr_url: row.get("mr_url")?,
+        merge_requests,
         live_session_id: row.get("live_session_id")?,
         approval_requested: row.get("approval_requested")?,
         threshold_alerted: row.get("threshold_alerted")?,
@@ -209,6 +211,27 @@ fn latest_report(steps: &[StepRecord]) -> Option<AgentReport> {
     })
 }
 
+fn to_merge_request_view(merge_request: &MergeRequestRecord) -> MergeRequestView {
+    let url = &merge_request.url;
+    match parse_merge_request_url(url) {
+        Some(found) => MergeRequestView {
+            url: url.clone(),
+            forge: Some(found.forge),
+            project: found.project,
+            number: Some(found.number),
+        },
+        None => MergeRequestView {
+            url: url.clone(),
+            forge: None,
+            project: url
+                .split_once("://")
+                .map_or(url.as_str(), |(_, rest)| rest.split('/').next().unwrap_or(rest))
+                .to_owned(),
+            number: None,
+        },
+    }
+}
+
 pub fn to_agent_view(agent: &AgentRecord) -> AgentView {
     AgentView {
         id: agent.id.clone(),
@@ -229,7 +252,7 @@ pub fn to_agent_view(agent: &AgentRecord) -> AgentView {
         status_reason: agent.status_reason.clone(),
         step_started_at: agent.step_started_at.clone(),
         waiting_since: agent.waiting_since.clone(),
-        mr_url: agent.mr_url.clone(),
+        merge_requests: agent.merge_requests.iter().map(to_merge_request_view).collect(),
         live_session_id: agent.live_session_id.clone(),
         report: latest_report(&agent.steps),
         feature: agent.feature.clone(),
