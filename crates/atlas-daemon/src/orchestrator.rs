@@ -27,6 +27,7 @@ use crate::error::{Error, Result, refuse};
 use crate::files::write_whole;
 use crate::language::{self, Language, tr};
 use crate::orchestrator_prompt::build_orchestrator_prompt;
+use crate::process_tree::{TreeKiller, in_own_group};
 use crate::service::{AgentService, Anomaly, ApprovalRequest, Event, Wakeup};
 use crate::store::{AgentRecord, MessageExtras, OrchestratorRun, OrchestratorRunKind, Store};
 use crate::workflow::{active_step_ms, require_brick};
@@ -115,7 +116,8 @@ async fn run_claude(
     );
     // The prompt goes through stdin and the system prompt through a file: no free text in the
     // command line for cmd.exe to reinterpret when Windows runs `claude` through its shim.
-    let mut child = Command::new(&resolved.file)
+    let mut claude = Command::new(&resolved.file);
+    let mut child = in_own_group(&mut claude)
         .args(&resolved.prefix)
         .args([
             "-p",
@@ -155,11 +157,15 @@ async fn run_claude(
                 "{command} could not be started: {error}"
             )
         })?;
+    // A run given up (timeout) ends with all it started: through a `.cmd` shim, the `node` below
+    // `cmd.exe` would otherwise carry on calling the tools of Atlas.
+    let mut killer = TreeKiller::new(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         // A process that exits before reading its prompt reports why in its own output.
         let _ = stdin.write_all(run.prompt.as_bytes()).await;
     }
     let output = child.wait_with_output().await.map_err(|error| error.to_string())?;
+    killer.disarm();
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_claude_output(&stdout, output.status.success()).ok_or_else(|| {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -218,7 +224,7 @@ pub fn create_claude_runner(
                     "prompt of the orchestrator: {error}"
                 )
             })?;
-            // Giving the run up drops its process, which is killed with it.
+            // Giving the run up drops its process, which is killed with all it started.
             match tokio::time::timeout(timeout, run_claude(&command, &model, &files, run)).await {
                 Ok(result) => result,
                 Err(_) => Err(tr!(
