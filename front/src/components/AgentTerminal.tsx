@@ -24,6 +24,16 @@ function cssToken(name: string): string {
 const FONT_FAMILY = "'JetBrains Mono Variable', ui-monospace, monospace";
 const FONT_SIZE = 13;
 
+/**
+ * The terminal reopens on every new session, at any time: taking the focus then would send what the
+ * master is typing in the composer to the agent.
+ */
+function isTypingElsewhere(container: HTMLElement): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || container.contains(active)) return false;
+  return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active.isContentEditable;
+}
+
 /** Opens a terminal on the agent's session in `container`; returns what closes it. */
 function openTerminal(container: HTMLElement, agentId: string): () => void {
   const terminal = new Terminal({
@@ -70,7 +80,7 @@ function openTerminal(container: HTMLElement, agentId: string): () => void {
     if (terminal.cols !== cols || terminal.rows !== rows) sendSize();
   });
   observer.observe(container);
-  terminal.focus();
+  if (!isTypingElsewhere(container)) terminal.focus();
 
   return () => {
     observer.disconnect();
