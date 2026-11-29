@@ -7,6 +7,7 @@ import type { FilterKey } from '@/lib/filters';
 import { useAtlasStream } from '@/hooks/use-atlas-stream';
 import { useDelayedFlag } from '@/hooks/use-delayed-flag';
 import { useHashRoute } from '@/hooks/use-hash-route';
+import { useMessages } from '@/hooks/use-messages';
 import { useNow } from '@/hooks/use-now';
 import { AppHeader } from '@/components/AppHeader';
 import { Board } from '@/components/Board';
@@ -17,6 +18,7 @@ const OFFLINE_NOTICE_DELAY_MS = 1500;
 
 export function App(): ReactElement {
   const { snapshot, isConnected, isOrchestratorBusy } = useAtlasStream();
+  const messages = useMessages();
   const route = useHashRoute();
   const now = useNow();
   const [filter, setFilter] = useState<FilterKey>('all');
@@ -43,7 +45,7 @@ export function App(): ReactElement {
           onFilterChange={setFilter}
         />
         {snapshot === null ? (
-          <main className="board-dots min-w-0 flex-1 px-8 py-7 text-sm text-muted-foreground">Connexion au daemon...</main>
+          <main className="board-dots min-w-0 flex-1 px-8 py-7 text-sm text-muted-foreground">{messages.board.connecting}</main>
         ) : openedAgent === undefined ? (
           <Board snapshot={snapshot} filter={filter} now={now} onOpenAgent={openAgent} />
         ) : (
