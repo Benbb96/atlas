@@ -254,6 +254,9 @@ fn migrate_legacy_agents(db: &Connection) -> rusqlite::Result<()> {
 
 /// Columns and rows added after the first release, for databases created before them.
 pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    // All the columns or none: a crash between a column and the rows it fills would leave them
+    // unfilled for good, since the column is then found and the fill skipped.
+    let transaction = db.unchecked_transaction()?;
     add_column(db, "agents", "base_branch", "TEXT NOT NULL DEFAULT 'main'")?;
     add_column(db, "agents", "owns_worktree", "INTEGER NOT NULL DEFAULT 1")?;
     add_column(db, "agents", "archived_at", "TEXT")?;
@@ -266,5 +269,6 @@ pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
         // Sessions of the single workflow: authors kept one session, reviewers a fresh one per pass.
         db.execute_batch("UPDATE sessions SET group_id = CASE role WHEN 'reviewer' THEN 'review' ELSE 'build' END")?;
     }
+    transaction.commit()?;
     migrate_legacy_agents(db)
 }
