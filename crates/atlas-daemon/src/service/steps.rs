@@ -582,6 +582,12 @@ impl AgentService {
             ));
         }
         self.move_to_new_session(agent_id, &format!("step {} done", closed.brick_id))?;
+        if next_brick.watch.is_some() {
+            return Ok(format!(
+                "Step {} closed. Atlas now watches the merge requests itself: this session is about to close, end without any other action.",
+                closed.name
+            ));
+        }
         Ok(format!(
             "Step {} closed. The step {} goes to another session: this one is about to close, end without any other action.",
             closed.name, next.name

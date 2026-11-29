@@ -2634,7 +2634,10 @@ mod following_merge_requests {
         let agent = env.launch_default().await;
         env.walk_to(&agent.id, "ship").await;
         let input = env.fields_for("ship", &[("mrUrl", MR)]);
-        env.service.complete_step(&agent.id, input).await.expect("ship");
+        let reply = env.service.complete_step(&agent.id, input).await.expect("ship");
+        if !env.catalogue()["mr-watch"].is_disabled {
+            assert!(reply.contains("Atlas now watches the merge requests itself"), "{reply}");
+        }
         settle().await;
         env.agent(&agent.id)
     }
