@@ -97,6 +97,12 @@ export const en: Messages = {
     keepingAwake: 'Machine kept awake',
     keepingAwakeHint: 'Atlas prevents sleep while an agent is still in its workflow (caffeinate).',
   },
+  feature: {
+    label: (title: string) => `Feature ${title}`,
+    progress: (done: number, total: number) => `${done} of ${total} done`,
+    waiting: (count: number) => `${count} waiting for you`,
+    blocked: (count: number) => `${count} blocked`,
+  },
   crash: {
     message: 'Atlas hit a display error. The agents keep working.',
     reload: 'Reload',

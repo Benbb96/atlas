@@ -97,6 +97,12 @@ export const fr = {
     keepingAwake: 'Machine maintenue éveillée',
     keepingAwakeHint: "Atlas empêche la mise en veille tant qu'un agent est encore dans son workflow (caffeinate).",
   },
+  feature: {
+    label: (title: string) => `Feature ${title}`,
+    progress: (done: number, total: number) => `${done} sur ${total} ${done > 1 ? 'terminés' : 'terminé'}`,
+    waiting: (count: number) => (count === 1 ? '1 vous attend' : `${count} vous attendent`),
+    blocked: (count: number) => (count === 1 ? '1 bloqué' : `${count} bloqués`),
+  },
   crash: {
     message: "Atlas a rencontré une erreur d'affichage. Les agents continuent de travailler.",
     reload: 'Recharger',

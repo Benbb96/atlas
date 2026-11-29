@@ -15,11 +15,13 @@ import {
   type Viewport,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
-import type { AgentView } from '@/lib/contract';
-import { MAX_ZOOM, MIN_ZOOM, ROW_HEIGHT, boardWidth, fitViewport, initialViewport, layoutRows } from '@/lib/canvas';
+import type { AgentView, FeatureView } from '@/lib/contract';
+import type { BoardGroup } from '@/lib/board';
+import { MAX_ZOOM, MIN_ZOOM, ROW_HEIGHT, fitViewport, initialViewport, layoutBoard } from '@/lib/canvas';
 import type { FilterKey } from '@/lib/filters';
 import { useMessages } from '@/hooks/use-messages';
 import { BoardRow } from './BoardRow';
+import { FeatureHeader } from './FeatureHeader';
 import { StrokeIcon } from './StrokeIcon';
 
 interface RowNodeData extends Record<string, unknown> {
@@ -35,7 +37,26 @@ function RowNodeView({ data }: NodeProps<RowNode>): ReactElement {
   return <BoardRow agent={data.agent} filter={data.filter} now={data.now} onOpenAgent={data.onOpenAgent} />;
 }
 
-const nodeTypes: NodeTypes = { row: RowNodeView };
+interface FrameNodeData extends Record<string, unknown> {
+  feature: FeatureView;
+  agents: AgentView[];
+  isCollapsed: boolean;
+  onToggleFeature: (featureId: string) => void;
+}
+
+type FrameNode = Node<FrameNodeData, 'frame'>;
+
+/** A feature's frame, drawn under its rows: they are nodes of their own, placed inside it by lib/canvas. */
+function FrameNodeView({ data }: NodeProps<FrameNode>): ReactElement {
+  const messages = useMessages();
+  return (
+    <section aria-label={messages.feature.label(data.feature.title)} className="size-full rounded-[16px] border bg-background/60">
+      <FeatureHeader feature={data.feature} agents={data.agents} isCollapsed={data.isCollapsed} onToggle={data.onToggleFeature} />
+    </section>
+  );
+}
+
+const nodeTypes: NodeTypes = { row: RowNodeView, frame: FrameNodeView };
 
 /** Where the board was left: opening an agent unmounts the canvas, coming back puts the view where it was. */
 let savedViewport: Viewport | null = null;
@@ -76,30 +97,49 @@ function CanvasControls({ containerRef }: CanvasControlsProps): ReactElement {
 }
 
 interface BoardCanvasProps {
-  agents: readonly AgentView[];
+  groups: readonly BoardGroup[];
+  collapsedFeatureIds: ReadonlySet<string>;
   filter: FilterKey;
   now: number;
   onOpenAgent: (agentId: string) => void;
+  onToggleFeature: (featureId: string) => void;
 }
 
-/** The board as a canvas, one row per agent: pan by dragging or scrolling, zoom by pinch or ctrl + wheel; "Show all" fits it all. */
-export function BoardCanvas({ agents, filter, now, onOpenAgent }: BoardCanvasProps): ReactElement {
+const STATIC_NODE = { draggable: false, selectable: false, connectable: false, focusable: false } as const;
+
+/**
+ * The board as a canvas, one row per agent and a frame around the agents of each feature: pan by
+ * dragging or scrolling, zoom by pinch or ctrl + wheel; "Show all" fits it all.
+ */
+export function BoardCanvas({ groups, collapsedFeatureIds, filter, now, onOpenAgent, onToggleFeature }: BoardCanvasProps): ReactElement {
   const messages = useMessages();
-  const nodes = useMemo<RowNode[]>(() => {
-    const layout = layoutRows(agents);
-    return agents.map((agent, index) => ({
-      id: agent.id,
-      type: 'row',
-      position: layout[index]?.position ?? { x: 0, y: 0 },
-      width: layout[index]?.width ?? 0,
-      height: ROW_HEIGHT,
-      data: { agent, filter, now, onOpenAgent },
-      draggable: false,
-      selectable: false,
-      connectable: false,
-      focusable: false,
-    }));
-  }, [agents, filter, now, onOpenAgent]);
+  const layout = useMemo(() => layoutBoard(groups, collapsedFeatureIds), [groups, collapsedFeatureIds]);
+  const nodes = useMemo<(FrameNode | RowNode)[]>(() => {
+    const agents = new Map(groups.flatMap((group) => group.agents).map((agent) => [agent.id, agent]));
+    const features = new Map(groups.flatMap((group) => (group.feature === null ? [] : [[group.feature.id, group] as const])));
+    // Frames first: React Flow draws the nodes in order, so the rows land on top of them.
+    const frames = layout.frames.flatMap((frame): FrameNode[] => {
+      const group = features.get(frame.id);
+      if (group?.feature == null) return [];
+      return [
+        {
+          id: `feature:${frame.id}`,
+          type: 'frame',
+          position: frame.position,
+          width: frame.width,
+          height: frame.height,
+          data: { feature: group.feature, agents: group.agents, isCollapsed: collapsedFeatureIds.has(frame.id), onToggleFeature },
+          ...STATIC_NODE,
+        },
+      ];
+    });
+    const rows = layout.rows.flatMap((row): RowNode[] => {
+      const agent = agents.get(row.id);
+      if (agent === undefined) return [];
+      return [{ id: row.id, type: 'row', position: row.position, width: row.width, height: ROW_HEIGHT, data: { agent, filter, now, onOpenAgent }, ...STATIC_NODE }];
+    });
+    return [...frames, ...rows];
+  }, [groups, layout, collapsedFeatureIds, filter, now, onOpenAgent, onToggleFeature]);
   const containerRef = useRef<HTMLDivElement>(null);
 
   return (
@@ -123,8 +163,8 @@ export function BoardCanvas({ agents, filter, now, onOpenAgent }: BoardCanvasPro
           maxZoom={MAX_ZOOM}
           proOptions={{ hideAttribution: true }}
           onInit={(instance) => {
-            const contentWidth = boardWidth(agents);
-            void instance.setViewport(savedViewport ?? initialViewport(contentWidth, containerRef.current?.clientWidth ?? contentWidth));
+            const { width, x } = layout.bounds;
+            void instance.setViewport(savedViewport ?? initialViewport(width, containerRef.current?.clientWidth ?? width, x));
           }}
           onMoveEnd={(_event, viewport) => {
             savedViewport = viewport;
