@@ -30,6 +30,17 @@ describe('MarkdownMessage', () => {
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
+  it('keeps mailto links', () => {
+    renderMarkdown('Écrire à [Léa](mailto:lea@example.com).');
+    expect(screen.getByRole('link', { name: 'Léa' }).getAttribute('href')).toBe('mailto:lea@example.com');
+  });
+
+  it.each(['docs/plan.md', '/api/agents', '#/agents/a1', '../README.md'])('renders the link %j that would open the application itself as text', (href) => {
+    const { container } = renderMarkdown(`Voir [le plan](${href}).`);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(container.textContent).toBe('Voir le plan.');
+  });
+
   it('keeps its elements when the factory sends new agents, so a selection survives', () => {
     const { container, rerender } = renderMarkdown('Voir **@TOY-1** ici.');
     const paragraph = container.querySelector('p');

@@ -95,9 +95,27 @@ const COMPONENTS: Components = {
       <Mentions>{children}</Mentions>
     </h3>
   ),
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ),
+  a: ({ href, children }) =>
+    isExternalLink(href) ? (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
 };
+
+const EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+/**
+ * A relative link resolves against the page, which is the application itself (`http://tauri.localhost/...`
+ * on Windows): opened in a new window it shows a second Atlas, so only links that leave it stay links.
+ */
+function isExternalLink(href: string | undefined): href is string {
+  if (href === undefined) return false;
+  try {
+    return EXTERNAL_PROTOCOLS.has(new URL(href).protocol);
+  } catch {
+    return false;
+  }
+}
