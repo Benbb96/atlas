@@ -85,6 +85,13 @@ impl PtyProcess {
     }
 }
 
+/// The exit code as the system gave it. Windows reports a crash or a Ctrl+C as an NTSTATUS above
+/// `i32::MAX` (0xC000013A): bit-cast, it reads as the negative code Windows tools print, where a
+/// checked conversion would lose it.
+fn exit_code(raw: u32) -> i32 {
+    raw as i32
+}
+
 /// Starts `request` on a new pseudo-terminal. `on_event` is called from background threads with
 /// what the process prints, then once with its exit.
 pub fn spawn(
@@ -151,10 +158,7 @@ pub fn spawn(
         drop(drained);
     });
     std::thread::spawn(move || {
-        let code = child
-            .wait()
-            .ok()
-            .and_then(|status| i32::try_from(status.exit_code()).ok());
+        let code = child.wait().ok().map(|status| exit_code(status.exit_code()));
         // What the process printed last comes before its exit. Bounded: a process it left behind
         // may keep the terminal open for ever.
         let _ = output_drained.recv_timeout(OUTPUT_DRAIN_TIMEOUT);
@@ -166,6 +170,17 @@ pub fn spawn(
         input,
         killer: Mutex::new(killer),
     })
+}
+
+#[cfg(test)]
+mod exit_code_tests {
+    use super::exit_code;
+
+    #[test]
+    fn keeps_a_windows_status_above_the_signed_range() {
+        assert_eq!(exit_code(3), 3);
+        assert_eq!(exit_code(0xC000_013A), -1_073_741_510);
+    }
 }
 
 #[cfg(all(test, unix))]
