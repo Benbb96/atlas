@@ -236,9 +236,27 @@ impl AgentService {
                 pending_messages: Vec::new(),
             }),
         });
-        self.live_sessions().insert(agent.id.clone(), live);
+        self.live_sessions().insert(agent.id.clone(), Arc::clone(&live));
+        let recorded = self.record_session(agent, step, brick, &session_id, resume_id.as_deref());
+        if recorded.is_err() {
+            // A session the registry does not know of would run unseen: it goes with the failure.
+            self.live_sessions().remove(&agent.id);
+            live.process.kill();
+        }
+        recorded
+    }
 
-        let is_known = match &resume_id {
+    /// Records in the registry the session `start_session` just opened.
+    fn record_session(
+        &self,
+        agent: &AgentRecord,
+        step: &StepRecord,
+        brick: &Brick,
+        session_id: &str,
+        resume_id: Option<&str>,
+    ) -> Result<AgentRecord> {
+        let session_id = session_id.to_owned();
+        let is_known = match resume_id {
             Some(resume_id) => self.store().get_session(resume_id)?.is_some(),
             None => false,
         };
@@ -343,7 +361,14 @@ impl AgentService {
         let Some(live) = self.live_sessions().remove(agent_id) else {
             return Ok(());
         };
-        self.store().end_session(&live.session_id, outcome)?;
+        let session_id = live.session_id.clone();
+        // Ended before the registry is written: a failed write must not leave a process nothing tracks.
+        if delay.is_zero() {
+            live.process.kill();
+        } else {
+            self.after(delay, move |_| live.process.kill());
+        }
+        self.store().end_session(&session_id, outcome)?;
         self.update(
             agent_id,
             AgentPatch {
@@ -351,11 +376,6 @@ impl AgentService {
                 ..AgentPatch::default()
             },
         )?;
-        if delay.is_zero() {
-            live.process.kill();
-        } else {
-            self.after(delay, move |_| live.process.kill());
-        }
         Ok(())
     }
 
