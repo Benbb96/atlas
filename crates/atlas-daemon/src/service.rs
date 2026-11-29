@@ -143,6 +143,8 @@ struct LiveState {
     decoder: Utf8Chunks,
     /// An idle session is reported once, until the agent shows signs of work again.
     is_idle_reported: bool,
+    /// Messages sent while the session was closed, handed over by its start hook.
+    pending_messages: Vec<String>,
 }
 
 struct LiveSession {

@@ -12,7 +12,7 @@ use super::sessions::{PASTE_SUBMIT_DELAY, quote_argument};
 use super::steps::field_text;
 use super::*;
 use crate::contract::{CatalogueChange, CatalogueDecision, CreateAgentInput, RepoInput, StepState, StepUsage};
-use crate::prompts::{NO_BRANCH_NOTICE, RESUME_PROMPT};
+use crate::prompts::{NO_BRANCH_NOTICE, PENDING_MESSAGE_PROMPT, RESUME_PROMPT};
 use crate::testing::{DAEMON_URL, Env, git, ids, init_repository, refusal, settle};
 
 const DEFAULT_BRANCH: &str = "feat/PROJ-224/relancesParEMail";
@@ -1476,7 +1476,18 @@ mod sessions {
             .expect("resume");
         let reopened = env.terminals.last();
         assert_eq!(reopened.arg("--resume"), agent.live_session_id.as_deref());
-        assert_eq!(reopened.prompt(), "Une question du maître.");
+        assert_eq!(reopened.prompt(), PENDING_MESSAGE_PROMPT);
+        let brief = env.service.on_session_start(&agent.id).expect("brief");
+        assert!(
+            brief.ends_with("sent while your session was closed:\nUne question du maître."),
+            "{brief}"
+        );
+        assert!(
+            !env.service
+                .on_session_start(&agent.id)
+                .expect("again")
+                .contains("Une question")
+        );
         assert_eq!(
             refusal(env.service.restart(&agent.id)),
             "PROJ-224 est livré : rouvre sa session avec resume_agent"
@@ -1571,10 +1582,18 @@ mod sessions {
             .expect("prompt");
         assert_eq!(env.agent(&agent.id).status, AgentStatus::Waiting);
 
-        // Without an open session, the session reopens with the message as its prompt.
+        // Without an open session, the session reopens and gets the message as it starts, whole:
+        // a command line would cut it at its line break.
         env.service.close(&agent.id).expect("close");
-        env.service.send_to_agent(&agent.id, "Reprends.").expect("send");
-        assert_eq!((env.terminals.count(), env.terminals.last().prompt()), (2, "Reprends."));
+        env.service
+            .send_to_agent(&agent.id, "Reprends\nle \"plan\".")
+            .expect("send");
+        assert_eq!(
+            (env.terminals.count(), env.terminals.last().prompt()),
+            (2, PENDING_MESSAGE_PROMPT)
+        );
+        let brief = env.service.on_session_start(&agent.id).expect("brief");
+        assert!(brief.ends_with("closed:\nReprends\nle \"plan\"."), "{brief}");
     }
 
     #[tokio::test]

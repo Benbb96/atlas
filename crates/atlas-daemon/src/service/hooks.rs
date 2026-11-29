@@ -96,12 +96,22 @@ impl AgentService {
             Some(step) => Some((step, self.brick(&step.brick_id)?)),
             None => None,
         };
-        Ok(session_start_brief(
+        let mut brief = session_start_brief(
             &agent,
             current.as_ref().map(|(step, brick)| (*step, brick)),
             &self.projects().list_global_notes()?,
             &self.projects().list()?,
-        ))
+        );
+        let messages = self
+            .live(agent_id)
+            .map(|live| std::mem::take(&mut live.state().pending_messages))
+            .unwrap_or_default();
+        for message in messages {
+            brief.push_str(&format!(
+                "\n\nMessage for you, sent while your session was closed:\n{message}"
+            ));
+        }
+        Ok(brief)
     }
 
     /// Notification (idle prompt): the session waits for input. Expected while the master is asked;

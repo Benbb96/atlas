@@ -14,6 +14,9 @@ use crate::workflow::{describe_path, looping_review, render_command};
 pub const NO_BRANCH_NOTICE: &str = "You have no branch yet: this work is about code that already exists elsewhere. Before reading or changing the code, find the branch to take over (for a merge request: its source branch, and its target branch as the base) then call work_on_branch. Atlas settles you there.";
 pub const NEW_STEP_PROMPT: &str =
     "New Atlas step: call next_step of the atlas MCP server for its instructions, then do it.";
+/// First prompt of a session reopened to hand it a message: the message itself comes through the
+/// start hook, since a command line can neither hold several lines nor quote them on Windows.
+pub const PENDING_MESSAGE_PROMPT: &str = "Your session was reopened with a message for you, given in the context of this session start: read it and act on it.";
 pub const RESUME_PROMPT: &str = "Your session was reopened. Call next_step of the atlas MCP server to find your step, check the real state of the folder (git status, git log), then resume where the work stopped.";
 
 /// Standing rules handed to every session at its start: how an agent works inside Atlas, whatever the step.

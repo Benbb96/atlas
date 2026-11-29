@@ -19,7 +19,7 @@ use crate::clock::iso;
 use crate::contract::{AgentStatus, MessageAction, TERMINAL_SCROLLBACK_LINES};
 use crate::error::{Error, Result, refuse};
 use crate::language::tr;
-use crate::prompts::{NEW_STEP_PROMPT, RESUME_PROMPT, command_prompt, launch_prompt};
+use crate::prompts::{NEW_STEP_PROMPT, PENDING_MESSAGE_PROMPT, RESUME_PROMPT, command_prompt, launch_prompt};
 use crate::server::agent_token;
 use crate::store::{AgentPatch, AgentRecord, NewSession, StepPatch, StepRecord};
 use crate::terminal::{INITIAL_SIZE, MAX_SIZE, SpawnRequest, Utf8Chunks};
@@ -233,6 +233,7 @@ impl AgentService {
                 mirror: TerminalMirror::new(INITIAL_SIZE, TERMINAL_SCROLLBACK_LINES),
                 decoder: Utf8Chunks::default(),
                 is_idle_reported: false,
+                pending_messages: Vec::new(),
             }),
         });
         self.live_sessions().insert(agent.id.clone(), live);
@@ -422,7 +423,7 @@ impl AgentService {
     }
 
     /// Types a message into the agent's session, as the master would: it is queued if the agent is
-    /// busy. Without an open session, the session reopens with the message as its prompt.
+    /// busy. Without an open session, the session reopens and gets the message as it starts.
     pub fn send_to_agent(&self, agent_id: &str, text: &str) -> Result<AgentRecord> {
         let agent = self.store().require_agent(agent_id)?;
         let Some(live) = self.live(agent_id) else {
@@ -490,8 +491,17 @@ impl AgentService {
         Err(error)
     }
 
-    /// Reopens the agent's session where it stopped.
-    pub fn resume(&self, agent_id: &str, prompt: Option<String>) -> Result<AgentRecord> {
+    /// Reopens the agent's session where it stopped; `message` is handed to it as it starts.
+    pub fn resume(&self, agent_id: &str, message: Option<String>) -> Result<AgentRecord> {
+        let prompt = message.as_ref().map(|_| PENDING_MESSAGE_PROMPT.to_owned());
+        let agent = self.reopen(agent_id, prompt)?;
+        if let (Some(message), Some(live)) = (message, self.live(agent_id)) {
+            live.state().pending_messages.push(message);
+        }
+        Ok(agent)
+    }
+
+    fn reopen(&self, agent_id: &str, prompt: Option<String>) -> Result<AgentRecord> {
         let agent = self.store().require_agent(agent_id)?;
         if self.has_live_session(agent_id) {
             refuse!(
