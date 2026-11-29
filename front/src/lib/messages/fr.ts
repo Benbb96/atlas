@@ -48,6 +48,8 @@ export const fr = {
     zoomIn: 'Zoomer',
     zoomOut: 'Dézoomer',
     showAll: 'Tout afficher',
+    keepingAwake: 'Machine maintenue éveillée',
+    keepingAwakeHint: "caffeinate empêche la mise en veille tant qu'un agent est encore dans son workflow.",
   },
   crash: {
     message: "Atlas a rencontré une erreur d'affichage. Les agents continuent de travailler.",

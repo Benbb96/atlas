@@ -334,6 +334,8 @@ pub struct Snapshot {
     pub messages: Vec<ChatMessage>,
     /// True while the orchestrator is thinking, so a client that connects mid-run shows it.
     pub orchestrator_busy: bool,
+    /// True while `caffeinate` keeps the machine awake for the agents still in their workflow.
+    pub is_keeping_awake: bool,
 }
 
 /// Body of `POST /api/language`: the language the master picks for the whole factory.
@@ -364,6 +366,12 @@ pub enum ServerEvent {
     },
     Orchestrator {
         busy: bool,
+    },
+    /// `caffeinate` started or stopped keeping the machine awake.
+    #[serde(rename = "keepingAwake")]
+    KeepingAwake {
+        #[serde(rename = "isKeepingAwake")]
+        is_keeping_awake: bool,
     },
     /// The master started a new conversation: the client empties the chat thread.
     Reset,
@@ -890,6 +898,7 @@ mod tests {
             agents: vec![agent.clone()],
             messages: vec![message.clone(), plain],
             orchestrator_busy: true,
+            is_keeping_awake: true,
         };
         let sample = json!({
             "health": DaemonHealth { name: DAEMON_NAME, version: "0.1.0" },
@@ -939,6 +948,7 @@ mod tests {
                 ServerEvent::Archived { agent_id: agent.id.clone() },
                 ServerEvent::Message { message: Box::new(message) },
                 ServerEvent::Orchestrator { busy: false },
+                ServerEvent::KeepingAwake { is_keeping_awake: true },
                 ServerEvent::Reset,
             ],
             "terminalEvents": [

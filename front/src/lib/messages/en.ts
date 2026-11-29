@@ -48,6 +48,8 @@ export const en: Messages = {
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
     showAll: 'Show all',
+    keepingAwake: 'Machine kept awake',
+    keepingAwakeHint: 'caffeinate prevents sleep while an agent is still in its workflow.',
   },
   crash: {
     message: 'Atlas hit a display error. The agents keep working.',

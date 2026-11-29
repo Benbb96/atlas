@@ -17,7 +17,6 @@ pub mod daemon;
 mod error;
 mod files;
 pub mod hook;
-#[cfg(target_os = "macos")]
 mod keep_awake;
 mod language;
 mod mcp;

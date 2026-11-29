@@ -7,7 +7,7 @@ import { makeAgent } from '@/test/fixtures';
 import { initialStreamState, streamReducer, type StreamState } from './stream-state';
 
 const message: ChatMessage = { id: 'm1', role: 'assistant', kind: 'text', text: 'Bonjour', card: null, actions: [], agentId: null, createdAt: '2026-11-22T20:00:00.000Z' };
-const snapshot: Snapshot = { bricks: [{ id: 'qualification', name: 'Qualification' }], agents: [makeAgent()], messages: [], orchestratorBusy: false, language: 'fr' };
+const snapshot: Snapshot = { bricks: [{ id: 'qualification', name: 'Qualification' }], agents: [makeAgent()], messages: [], orchestratorBusy: false, isKeepingAwake: false, language: 'fr' };
 const loaded: StreamState = { ...initialStreamState, snapshot };
 
 describe('streamReducer', () => {
@@ -63,6 +63,13 @@ describe('streamReducer', () => {
   it('ignores agent and message events that arrive before the snapshot', () => {
     expect(streamReducer(initialStreamState, { type: 'agent', agent: makeAgent() })).toBe(initialStreamState);
     expect(streamReducer(initialStreamState, { type: 'message', message })).toBe(initialStreamState);
+  });
+
+  it('follows caffeinate keeping the machine awake', () => {
+    const awake = streamReducer(loaded, { type: 'keepingAwake', isKeepingAwake: true });
+    expect(awake.snapshot?.isKeepingAwake).toBe(true);
+    expect(streamReducer(awake, { type: 'keepingAwake', isKeepingAwake: false }).snapshot?.isKeepingAwake).toBe(false);
+    expect(streamReducer(initialStreamState, { type: 'keepingAwake', isKeepingAwake: true })).toBe(initialStreamState);
   });
 
   it('tracks the orchestrator and the connection', () => {

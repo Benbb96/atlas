@@ -1504,6 +1504,24 @@ mod waiting_for_the_master {
     }
 }
 
+mod keeping_awake {
+    use super::*;
+
+    #[tokio::test]
+    async fn tells_the_clients_only_when_the_machine_starts_or_stops_being_kept_awake() {
+        let env = Env::new();
+        let mut events = env.service.subscribe();
+        assert!(!env.service.is_keeping_awake());
+        env.service.set_keeping_awake(true);
+        env.service.set_keeping_awake(true);
+        assert!(env.service.is_keeping_awake());
+        env.service.set_keeping_awake(false);
+        assert!(matches!(events.try_recv(), Ok(Event::KeepingAwake(true))));
+        assert!(matches!(events.try_recv(), Ok(Event::KeepingAwake(false))));
+        assert!(events.try_recv().is_err());
+    }
+}
+
 mod the_stop_hook {
     use super::*;
 
