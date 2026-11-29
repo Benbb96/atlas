@@ -53,6 +53,7 @@ export const fr = {
       cacheWrite: 'Cache écrit',
       weighted: 'Coût en équivalent entrée',
       notMeasured: 'non mesuré',
+      delivered: 'Livré',
     },
   },
   board: {

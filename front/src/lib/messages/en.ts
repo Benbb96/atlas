@@ -53,6 +53,7 @@ export const en: Messages = {
       cacheWrite: 'Cache written',
       weighted: 'Cost in input equivalents',
       notMeasured: 'not measured',
+      delivered: 'Delivered',
     },
   },
   board: {

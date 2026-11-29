@@ -116,6 +116,19 @@ pub struct AgentStepView {
     pub tool_calls: Option<u32>,
     /// Review steps: findings at the threshold reported by the pass.
     pub findings: Option<u32>,
+    /// What the step delivered: the fields its brick asks of `complete_step`, in the brick's
+    /// order. The report is left out, sent apart as the agent's report.
+    pub delivered: Vec<StepField>,
+}
+
+/// One field a step handed over as it closed.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepField {
+    pub name: String,
+    /// Markdown, written by the agent.
+    pub text: String,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -990,6 +1003,7 @@ mod tests {
             declare::<AgentStatus>(&config),
             declare::<StepState>(&config),
             declare::<StepUsage>(&config),
+            declare::<StepField>(&config),
             declare::<AgentStepView>(&config),
             declare::<AgentReport>(&config),
             declare::<AgentView>(&config),

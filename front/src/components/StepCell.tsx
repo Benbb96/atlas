@@ -19,7 +19,7 @@ interface StepCellProps {
   onOpenAgent: (agentId: string) => void;
 }
 
-function FinishedStep({ step }: { step: AgentStepView }): ReactElement {
+function FinishedStep({ agent, step, onOpenAgent }: Pick<StepCellProps, 'agent' | 'step' | 'onOpenAgent'>): ReactElement {
   const messages = useMessages();
   const isExternal = step.state === 'external';
   const duration = isExternal ? null : activeMs(step);
@@ -73,9 +73,13 @@ function FinishedStep({ step }: { step: AgentStepView }): ReactElement {
           align="start"
           sideOffset={6}
           collisionPadding={12}
-          className="z-50 w-72 rounded-[10px] border bg-popover p-3 text-popover-foreground shadow-[0_1px_2px_rgba(16,18,23,0.06),0_8px_24px_-8px_rgba(16,18,23,0.25)] outline-none animate-in fade-in zoom-in-95 duration-150 motion-reduce:animate-none"
+          className={cn(
+            'z-50 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-[10px] border bg-popover p-3 text-popover-foreground shadow-[0_1px_2px_rgba(16,18,23,0.06),0_8px_24px_-8px_rgba(16,18,23,0.25)] outline-none animate-in fade-in zoom-in-95 duration-150 motion-reduce:animate-none',
+            // Room to read what the step delivered; a step that handed nothing over keeps a narrow recap.
+            step.delivered.length > 0 ? 'w-[min(32rem,calc(100vw-24px))]' : 'w-72',
+          )}
         >
-          <StepRecap step={step} />
+          <StepRecap agent={agent} step={step} onOpenAgent={onOpenAgent} />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -101,7 +105,7 @@ export function StepCell({ agent, step, now, isDimmed, onOpenAgent }: StepCellPr
       return <AgentCard agent={agent} now={now} isDimmed={isDimmed} onOpen={onOpenAgent} />;
     case 'done':
     case 'external':
-      return <FinishedStep step={step} />;
+      return <FinishedStep agent={agent} step={step} onOpenAgent={onOpenAgent} />;
     case 'upcoming':
     case 'skipped':
       return <EmptySlot step={step} />;

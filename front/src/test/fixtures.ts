@@ -17,6 +17,7 @@ export function makeStep(overrides: Partial<AgentStepView> = {}): AgentStepView 
     usage: null,
     toolCalls: null,
     findings: null,
+    delivered: [],
     ...overrides,
   };
 }

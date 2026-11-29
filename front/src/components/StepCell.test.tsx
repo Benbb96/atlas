@@ -47,6 +47,10 @@ describe('StepCell', () => {
         usage: { inputTokens: 1200, outputTokens: 340, cacheReadTokens: 5600, cacheWriteTokens: 80 },
         toolCalls: 42,
         findings: 3,
+        delivered: [
+          { name: 'findings', text: '- **Majeur** : `a.ts:12`' },
+          { name: 'dropped', text: 'Aucun' },
+        ],
       }),
     );
     fireEvent.click(screen.getByRole('button', { name: /Relecture.*voir le récapitulatif/ }));
@@ -60,6 +64,9 @@ describe('StepCell', () => {
     expect(value('Tokens en entrée')).toBe(new Intl.NumberFormat('fr-FR').format(1200));
     expect(value('Cache relu')).toBe(new Intl.NumberFormat('fr-FR').format(5600));
     expect(recap.getByText('passe 2')).toBeTruthy();
+    const delivered = within(recap.getByRole('region', { name: 'Livré' }));
+    expect(delivered.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['findings', 'dropped']);
+    expect(delivered.getByText('Majeur').tagName).toBe('STRONG');
   });
 
   it('says what a recap could not measure', () => {
@@ -69,6 +76,7 @@ describe('StepCell', () => {
     expect(recap.getByText("Appels d'outils").nextElementSibling?.textContent).toBe('non mesuré');
     expect(recap.getByText('Tokens').nextElementSibling?.textContent).toBe('non mesuré');
     expect(recap.queryByText('Attente du maître')).toBeNull();
+    expect(recap.queryByRole('region', { name: 'Livré' })).toBeNull();
   });
 
   it('leaves the tokens out when the usage is unknown', () => {

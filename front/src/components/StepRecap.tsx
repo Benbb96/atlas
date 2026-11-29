@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { ReactElement } from 'react';
-import type { AgentStepView } from '@/lib/contract';
+import type { AgentStepView, AgentView } from '@/lib/contract';
 import { activeMs, passLabel, weightedTokens } from '@/lib/steps';
 import { formatDuration } from '@/lib/time';
 import { useMessages } from '@/hooks/use-messages';
+import { MarkdownMessage } from './MarkdownMessage';
 
 const numberFormatsByLocale = new Map<string, Intl.NumberFormat>();
 
@@ -27,8 +28,17 @@ function Row({ term, value }: { term: string; value: string }): ReactElement {
   );
 }
 
-/** What a finished step took: time, model, tools and tokens, each kind apart. */
-export function StepRecap({ step }: { step: AgentStepView }): ReactElement {
+interface StepRecapProps {
+  agent: AgentView;
+  step: AgentStepView;
+  onOpenAgent: (agentId: string) => void;
+}
+
+/**
+ * What a finished step delivered, the fields its brick asked of the agent as it closed, and what
+ * it took: time, model, tools and tokens, each kind apart.
+ */
+export function StepRecap({ agent, step, onOpenAgent }: StepRecapProps): ReactElement {
   const messages = useMessages();
   const recap = messages.steps.recap;
   const count = (value: number) => formatCount(value, messages.locale);
@@ -41,6 +51,16 @@ export function StepRecap({ step }: { step: AgentStepView }): ReactElement {
         <span className="text-[13px] font-semibold">{step.name}</span>
         {pass !== null && <span className="text-muted-foreground">{pass}</span>}
       </p>
+      {step.delivered.length > 0 && (
+        <section aria-label={recap.delivered} className="flex flex-col gap-3 border-b pb-3">
+          {step.delivered.map((field) => (
+            <div key={field.name} className="flex flex-col gap-1">
+              <h3 className="m-0 font-mono text-[11px] font-normal uppercase tracking-wide text-muted-foreground">{field.name}</h3>
+              <MarkdownMessage text={field.text} agents={[agent]} onOpenAgent={onOpenAgent} />
+            </div>
+          ))}
+        </section>
+      )}
       <dl className="m-0 flex flex-col gap-1">
         <Row term={recap.activeTime} value={duration === null ? recap.notMeasured : formatDuration(duration)} />
         {step.waitMs > 0 && <Row term={recap.wait} value={formatDuration(step.waitMs)} />}

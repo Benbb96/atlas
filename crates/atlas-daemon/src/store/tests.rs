@@ -177,7 +177,11 @@ fn shows_the_report_of_the_last_finished_step_that_wrote_one() {
     let (store, _) = store();
     let agent = store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent");
     assert_eq!(to_agent_view(&agent).report, None);
-    let output: StepOutput = [(REPORT_FIELD.to_owned(), "# Rapport".to_owned())].into();
+    let output: StepOutput = [
+        ("summary".to_owned(), "Écrit".to_owned()),
+        (REPORT_FIELD.to_owned(), "# Rapport".to_owned()),
+    ]
+    .into();
     let patch = StepPatch {
         state: Some(StepState::Done),
         ended_at: Some(Some("2026-01-01T10:05:00.000Z".into())),
@@ -185,9 +189,15 @@ fn shows_the_report_of_the_last_finished_step_that_wrote_one() {
         ..StepPatch::default()
     };
     store.update_step(&agent.steps[0].id, patch).expect("patch");
-    let report = to_agent_view(&store.require_agent(&agent.id).expect("agent"))
-        .report
-        .expect("report");
+    let view = to_agent_view(&store.require_agent(&agent.id).expect("agent"));
+    // The step shows what else it delivered; its report is shown apart.
+    let delivered: Vec<(&str, &str)> = view.steps[0]
+        .delivered
+        .iter()
+        .map(|field| (field.name.as_str(), field.text.as_str()))
+        .collect();
+    assert_eq!(delivered, [("summary", "Écrit")]);
+    let report = view.report.expect("report");
     assert_eq!(
         (report.step_name.as_str(), report.markdown.as_str()),
         ("QUALIFICATION", "# Rapport")
