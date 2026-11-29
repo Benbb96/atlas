@@ -30,6 +30,21 @@ fn ref_exists(repo_path: &str, reference: &str) -> bool {
     git(repo_path, &["rev-parse", "--verify", "--quiet", reference]).is_ok()
 }
 
+/// Key of the mark a branch created here carries in the repository's config. Kept by git itself,
+/// it outlives the caller's memory, and `git branch -d` takes it away with the branch.
+fn created_mark(branch: &str) -> String {
+    format!("branch.{branch}.foundryCreated")
+}
+
+/// Marks `branch` as created here; unmarked, it is only ever left in place, never deleted.
+fn mark_created(repo_path: &str, branch: &str) {
+    let _ = git(repo_path, &["config", "--bool", &created_mark(branch), "true"]);
+}
+
+fn is_marked_created(repo_path: &str, branch: &str) -> bool {
+    git(repo_path, &["config", "--bool", "--get", &created_mark(branch)]).is_ok_and(|value| value == "true")
+}
+
 /// Why a working folder could not be found or created.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -293,6 +308,7 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
                 repo_path,
                 &["worktree", "add", "--track", "-b", branch, new_path, &remote],
             )?;
+            mark_created(repo_path, branch);
         }
         return Ok(created(branch));
     }
@@ -324,15 +340,20 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
         let mut args = vec!["worktree", "add", "--no-track", "-b", &request.new_branch, new_path];
         args.extend(start_point.as_deref());
         git(repo_path, &args)?;
+        mark_created(repo_path, &request.new_branch);
     }
     Ok(created(&request.new_branch))
 }
 
-/// Removes a worktree created by `prepare_workspace` and no longer used, with its branch. Best
+/// Removes a worktree created by `prepare_workspace` and no longer used, with its branch when
+/// `prepare_workspace` created that branch too: one that existed before belongs to its owner. Best
 /// effort and never forced: a folder with uncommitted files, or a branch holding commits found
 /// nowhere else, stays, since something in it may still matter to its owner.
 pub fn discard_workspace(repo_path: &str, path: &str, branch: &str) {
-    if git(repo_path, &["worktree", "remove", path]).is_ok() && !branch.is_empty() {
+    if git(repo_path, &["worktree", "remove", path]).is_ok()
+        && !branch.is_empty()
+        && is_marked_created(repo_path, branch)
+    {
         let _ = git(repo_path, &["branch", "-d", branch]);
     }
 }
@@ -499,6 +520,11 @@ mod tests {
         .expect("workspace");
         assert_eq!(workspace.branch, "fix/existing");
         assert!(workspace.is_created);
+        // The folder was made here, the branch was not: it stays with its owner.
+        let repo = root.to_string_lossy().into_owned();
+        discard_workspace(&repo, &workspace.path, &workspace.branch);
+        assert!(!Path::new(&workspace.path).exists());
+        assert!(ref_exists(&repo, "refs/heads/fix/existing"));
     }
 
     /// The repository of `repository()` with an `origin` that holds one more commit on `main`
@@ -735,6 +761,7 @@ mod tests {
         discard_workspace(&repo, &clean.path, &clean.branch);
         assert!(!Path::new(&clean.path).exists());
         assert!(!ref_exists(&repo, "refs/heads/feat/T-1/work"));
+        assert!(!is_marked_created(&repo, "feat/T-1/work"));
 
         let dirty = prepare_workspace(&request(&root, "dirty")).expect("dirty");
         std::fs::write(Path::new(&dirty.path).join("draft.txt"), "work").expect("write");
