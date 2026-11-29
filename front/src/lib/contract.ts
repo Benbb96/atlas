@@ -21,6 +21,15 @@ export type StepState = "upcoming" | "current" | "done" | "skipped" | "external"
 export type StepUsage = { inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, };
 
 /**
+ * One field a step handed over as it closed.
+ */
+export type StepField = { name: string, 
+/**
+ * Markdown, written by the agent.
+ */
+text: string, };
+
+/**
  * One step of an agent's own workflow: a brick of the catalogue, with what it cost.
  */
 export type AgentStepView = { id: string, brickId: string, name: string, state: StepState, 
@@ -31,7 +40,20 @@ pass: number, model: string, startedAt: string | null, endedAt: string | null,
 /**
  * Milliseconds spent waiting for the master during the step.
  */
-waitMs: number, usage: StepUsage | null, };
+waitMs: number, usage: StepUsage | null, 
+/**
+ * Tools called during the step, its subagents included; none until the step is closed.
+ */
+toolCalls: number | null, 
+/**
+ * Review steps: findings at the threshold reported by the pass.
+ */
+findings: number | null, 
+/**
+ * What the step delivered: the fields its brick asks of `complete_step`, in the brick's
+ * order. The report is left out, sent apart as the agent's report.
+ */
+delivered: Array<StepField>, };
 
 export type AgentReport = { 
 /**

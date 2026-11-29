@@ -130,6 +130,7 @@ fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
     let patch = StepPatch {
         output: Some(Some(output)),
         usage: Some(Some(usage)),
+        tool_calls: Some(Some(17)),
         findings: Some(Some(2)),
         ..StepPatch::default()
     };
@@ -139,7 +140,36 @@ fn keeps_the_fields_of_a_step_in_the_order_they_were_handed() {
         step.output.as_ref().expect("output").keys().collect::<Vec<_>>(),
         ["zeta", "alpha"]
     );
-    assert_eq!((step.usage, step.findings), (Some(usage), Some(2)));
+    assert_eq!(
+        (step.usage, step.tool_calls, step.findings),
+        (Some(usage), Some(17), Some(2))
+    );
+}
+
+#[test]
+fn opens_a_registry_whose_steps_never_counted_their_tool_calls() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("atlas.db");
+    let agent_id = {
+        let store = Store::open(&path, TestClock::new().clock()).expect("store");
+        store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent").id
+    };
+    Connection::open(&path)
+        .expect("db")
+        .execute_batch("ALTER TABLE agent_steps DROP COLUMN tool_calls")
+        .expect("earlier schema");
+    let store = Store::open(&path, TestClock::new().clock()).expect("migrated");
+    let step_id = store.require_agent(&agent_id).expect("agent").steps[0].id.clone();
+    assert_eq!(store.require_agent(&agent_id).expect("agent").steps[0].tool_calls, None);
+    let patch = StepPatch {
+        tool_calls: Some(Some(3)),
+        ..StepPatch::default()
+    };
+    store.update_step(&step_id, patch).expect("patch");
+    assert_eq!(
+        store.require_agent(&agent_id).expect("agent").steps[0].tool_calls,
+        Some(3)
+    );
 }
 
 #[test]
@@ -147,7 +177,11 @@ fn shows_the_report_of_the_last_finished_step_that_wrote_one() {
     let (store, _) = store();
     let agent = store.create_agent(&new_agent("SHOP-1", workflow())).expect("agent");
     assert_eq!(to_agent_view(&agent).report, None);
-    let output: StepOutput = [(REPORT_FIELD.to_owned(), "# Rapport".to_owned())].into();
+    let output: StepOutput = [
+        ("summary".to_owned(), "Écrit".to_owned()),
+        (REPORT_FIELD.to_owned(), "# Rapport".to_owned()),
+    ]
+    .into();
     let patch = StepPatch {
         state: Some(StepState::Done),
         ended_at: Some(Some("2026-01-01T10:05:00.000Z".into())),
@@ -155,9 +189,15 @@ fn shows_the_report_of_the_last_finished_step_that_wrote_one() {
         ..StepPatch::default()
     };
     store.update_step(&agent.steps[0].id, patch).expect("patch");
-    let report = to_agent_view(&store.require_agent(&agent.id).expect("agent"))
-        .report
-        .expect("report");
+    let view = to_agent_view(&store.require_agent(&agent.id).expect("agent"));
+    // The step shows what else it delivered; its report is shown apart.
+    let delivered: Vec<(&str, &str)> = view.steps[0]
+        .delivered
+        .iter()
+        .map(|field| (field.name.as_str(), field.text.as_str()))
+        .collect();
+    assert_eq!(delivered, [("summary", "Écrit")]);
+    let report = view.report.expect("report");
     assert_eq!(
         (report.step_name.as_str(), report.markdown.as_str()),
         ("QUALIFICATION", "# Rapport")

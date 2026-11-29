@@ -95,7 +95,19 @@ export const contractSample = {
                   "outputTokens": 340,
                   "cacheReadTokens": 5600,
                   "cacheWriteTokens": 78
-                }
+                },
+                "toolCalls": 42,
+                "findings": null,
+                "delivered": [
+                  {
+                    "name": "need",
+                    "text": "Renommer le compte\nboutique"
+                  },
+                  {
+                    "name": "size",
+                    "text": "petit"
+                  }
+                ]
               },
               {
                 "id": "s2",
@@ -107,7 +119,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               },
               {
                 "id": "s3",
@@ -119,7 +134,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               },
               {
                 "id": "s4",
@@ -131,7 +149,23 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": "2026-01-01T11:00:00.000Z",
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": [
+                  {
+                    "name": "findings",
+                    "text": "un finding"
+                  },
+                  {
+                    "name": "criteria",
+                    "text": "couverts"
+                  },
+                  {
+                    "name": "dropped",
+                    "text": "aucun"
+                  }
+                ]
               },
               {
                 "id": "s5",
@@ -143,7 +177,15 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": "2026-01-01T11:30:00.000Z",
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": [
+                  {
+                    "name": "fixed",
+                    "text": "corrigé"
+                  }
+                ]
               },
               {
                 "id": "s6",
@@ -155,7 +197,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               },
               {
                 "id": "s7",
@@ -167,7 +212,10 @@ export const contractSample = {
                 "startedAt": null,
                 "endedAt": null,
                 "waitMs": 0,
-                "usage": null
+                "usage": null,
+                "toolCalls": null,
+                "findings": null,
+                "delivered": []
               }
             ],
             "status": "working",
@@ -273,7 +321,19 @@ export const contractSample = {
               "outputTokens": 340,
               "cacheReadTokens": 5600,
               "cacheWriteTokens": 78
-            }
+            },
+            "toolCalls": 42,
+            "findings": null,
+            "delivered": [
+              {
+                "name": "need",
+                "text": "Renommer le compte\nboutique"
+              },
+              {
+                "name": "size",
+                "text": "petit"
+              }
+            ]
           },
           {
             "id": "s2",
@@ -285,7 +345,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           },
           {
             "id": "s3",
@@ -297,7 +360,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           },
           {
             "id": "s4",
@@ -309,7 +375,23 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": "2026-01-01T11:00:00.000Z",
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": [
+              {
+                "name": "findings",
+                "text": "un finding"
+              },
+              {
+                "name": "criteria",
+                "text": "couverts"
+              },
+              {
+                "name": "dropped",
+                "text": "aucun"
+              }
+            ]
           },
           {
             "id": "s5",
@@ -321,7 +403,15 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": "2026-01-01T11:30:00.000Z",
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": [
+              {
+                "name": "fixed",
+                "text": "corrigé"
+              }
+            ]
           },
           {
             "id": "s6",
@@ -333,7 +423,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           },
           {
             "id": "s7",
@@ -345,7 +438,10 @@ export const contractSample = {
             "startedAt": null,
             "endedAt": null,
             "waitMs": 0,
-            "usage": null
+            "usage": null,
+            "toolCalls": null,
+            "findings": null,
+            "delivered": []
           }
         ],
         "status": "working",

@@ -5,7 +5,7 @@
 //! the files a session is started with and the transcripts its usage is read from.
 
 use crate::language::tr;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -239,8 +239,16 @@ fn count(usage: &Value, key: &str) -> u64 {
     usage.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// The usage carried by one transcript line, none for anything that is not an assistant message.
-fn parse_usage_line(line: &str) -> Option<(String, String, StepUsage)> {
+/// What one transcript line of an assistant message carries: its message, its date, the usage of
+/// the message and the tool calls of the line; none for anything else.
+struct AssistantLine {
+    message_id: String,
+    timestamp: String,
+    usage: StepUsage,
+    tool_call_ids: Vec<String>,
+}
+
+fn parse_assistant_line(line: &str) -> Option<AssistantLine> {
     let entry: Value = serde_json::from_str(line).ok()?;
     if entry.get("type")?.as_str()? != "assistant" {
         return None;
@@ -248,37 +256,61 @@ fn parse_usage_line(line: &str) -> Option<(String, String, StepUsage)> {
     let timestamp = entry.get("timestamp")?.as_str()?;
     let message = entry.get("message")?;
     let usage = message.get("usage").filter(|usage| usage.is_object())?;
-    Some((
-        message.get("id")?.as_str()?.to_owned(),
-        timestamp.to_owned(),
-        StepUsage {
+    let tool_call_ids = message
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|block| block.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    Some(AssistantLine {
+        message_id: message.get("id")?.as_str()?.to_owned(),
+        timestamp: timestamp.to_owned(),
+        usage: StepUsage {
             input_tokens: count(usage, "input_tokens"),
             output_tokens: count(usage, "output_tokens"),
             cache_read_tokens: count(usage, "cache_read_input_tokens"),
             cache_write_tokens: count(usage, "cache_creation_input_tokens"),
         },
-    ))
+        tool_call_ids,
+    })
 }
 
-/// Sums the usage of the assistant messages written between `from` and `to` (ISO dates).
-/// A message spans several lines, one per content block, each repeating its usage: it counts once.
-pub fn sum_usage<'a>(transcripts: impl IntoIterator<Item = &'a str>, from: &str, to: &str) -> StepUsage {
+/// What a step's sessions did according to their transcripts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StepActivity {
+    pub usage: StepUsage,
+    /// Tools called by the session and its subagents.
+    pub tool_calls: u32,
+}
+
+/// Sums the usage of the assistant messages written between `from` and `to` (ISO dates), and
+/// counts their tool calls. A message spans several lines, one per content block, each repeating
+/// its usage: it counts once.
+fn sum_activity<'a>(transcripts: impl IntoIterator<Item = &'a str>, from: &str, to: &str) -> StepActivity {
     let mut by_message: HashMap<String, StepUsage> = HashMap::new();
+    let mut tool_calls: HashSet<String> = HashSet::new();
     for transcript in transcripts {
-        for (message_id, timestamp, usage) in transcript.lines().filter_map(parse_usage_line) {
-            if timestamp.as_str() >= from && timestamp.as_str() <= to {
-                by_message.insert(message_id, usage);
+        for line in transcript.lines().filter_map(parse_assistant_line) {
+            if line.timestamp.as_str() >= from && line.timestamp.as_str() <= to {
+                by_message.insert(line.message_id, line.usage);
+                tool_calls.extend(line.tool_call_ids);
             }
         }
     }
-    by_message
+    let usage = by_message
         .values()
         .fold(StepUsage::default(), |total, usage| StepUsage {
             input_tokens: total.input_tokens + usage.input_tokens,
             output_tokens: total.output_tokens + usage.output_tokens,
             cache_read_tokens: total.cache_read_tokens + usage.cache_read_tokens,
             cache_write_tokens: total.cache_write_tokens + usage.cache_write_tokens,
-        })
+        });
+    StepActivity {
+        usage,
+        tool_calls: u32::try_from(tool_calls.len()).unwrap_or(u32::MAX),
+    }
 }
 
 /// Transcript of a session and of the subagents it launched, wherever Claude Code filed them.
@@ -304,8 +336,8 @@ fn transcript_files(claude_dir: &Path, session_id: &str) -> Vec<PathBuf> {
     files
 }
 
-/// What a session consumed between two dates according to Claude Code's transcripts; none when there is none.
-pub fn read_usage(claude_dir: &Path, session_id: &str, from: &str, to: &str) -> Option<StepUsage> {
+/// What a session did between two dates according to Claude Code's transcripts; none when there is none.
+pub fn read_activity(claude_dir: &Path, session_id: &str, from: &str, to: &str) -> Option<StepActivity> {
     let transcripts: Vec<String> = transcript_files(claude_dir, session_id)
         .iter()
         .filter_map(|file| std::fs::read_to_string(file).ok())
@@ -313,7 +345,7 @@ pub fn read_usage(claude_dir: &Path, session_id: &str, from: &str, to: &str) -> 
     if transcripts.is_empty() {
         return None;
     }
-    Some(sum_usage(transcripts.iter().map(String::as_str), from, to))
+    Some(sum_activity(transcripts.iter().map(String::as_str), from, to))
 }
 
 #[cfg(test)]
@@ -447,22 +479,27 @@ mod tests {
         "\n",
         r#"{"type":"assistant","timestamp":"2026-01-01T10:01:00.000Z","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}"#,
         "\n",
-        r#"{"type":"assistant","timestamp":"2026-01-01T10:01:01.000Z","message":{"id":"m1","usage":{"input_tokens":10,"output_tokens":8,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}"#,
+        r#"{"type":"assistant","timestamp":"2026-01-01T10:01:01.000Z","message":{"id":"m1","content":[{"type":"text","text":"Je lis."},{"type":"tool_use","id":"t1","name":"Read"}],"usage":{"input_tokens":10,"output_tokens":8,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}"#,
+        "\n",
+        r#"{"type":"assistant","timestamp":"2026-01-01T10:01:02.000Z","message":{"id":"m1","content":[{"type":"tool_use","id":"t2","name":"Bash"}],"usage":{"input_tokens":10,"output_tokens":8,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}"#,
         "\nnot json\n",
-        r#"{"type":"assistant","timestamp":"2026-01-01T12:00:00.000Z","message":{"id":"m2","usage":{"input_tokens":1000,"output_tokens":1000}}}"#,
+        r#"{"type":"assistant","timestamp":"2026-01-01T12:00:00.000Z","message":{"id":"m2","content":[{"type":"tool_use","id":"t3","name":"Edit"}],"usage":{"input_tokens":1000,"output_tokens":1000}}}"#,
         "\n"
     );
 
     #[test]
-    fn counts_each_message_once_within_the_dates() {
-        let usage = sum_usage([TRANSCRIPT], "2026-01-01T10:00:00.000Z", "2026-01-01T11:00:00.000Z");
+    fn counts_each_message_and_tool_call_once_within_the_dates() {
+        let activity = sum_activity([TRANSCRIPT], "2026-01-01T10:00:00.000Z", "2026-01-01T11:00:00.000Z");
         assert_eq!(
-            usage,
-            StepUsage {
-                input_tokens: 10,
-                output_tokens: 8,
-                cache_read_tokens: 100,
-                cache_write_tokens: 7
+            activity,
+            StepActivity {
+                usage: StepUsage {
+                    input_tokens: 10,
+                    output_tokens: 8,
+                    cache_read_tokens: 100,
+                    cache_write_tokens: 7
+                },
+                tool_calls: 2,
             }
         );
     }
@@ -475,12 +512,16 @@ mod tests {
         std::fs::write(project.join("s1.jsonl"), TRANSCRIPT).expect("main");
         std::fs::write(
             project.join("s1/subagents/agent-a.jsonl"),
-            TRANSCRIPT.replace("\"m1\"", "\"sub1\""),
+            TRANSCRIPT
+                .replace("\"m1\"", "\"sub1\"")
+                .replace("\"t1\"", "\"sub-t1\"")
+                .replace("\"t2\"", "\"sub-t2\""),
         )
         .expect("subagent");
-        let usage =
-            read_usage(dir.path(), "s1", "2026-01-01T10:00:00.000Z", "2026-01-01T11:00:00.000Z").expect("usage");
-        assert_eq!((usage.input_tokens, usage.output_tokens), (20, 16));
-        assert_eq!(read_usage(dir.path(), "unknown", "", "9"), None);
+        let activity =
+            read_activity(dir.path(), "s1", "2026-01-01T10:00:00.000Z", "2026-01-01T11:00:00.000Z").expect("activity");
+        assert_eq!((activity.usage.input_tokens, activity.usage.output_tokens), (20, 16));
+        assert_eq!(activity.tool_calls, 4);
+        assert_eq!(read_activity(dir.path(), "unknown", "", "9"), None);
     }
 }

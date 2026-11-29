@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::brick::{Brick, BrickApproval};
-use crate::claude::read_usage;
+use crate::claude::read_activity;
 use crate::clock::{elapsed_ms, iso};
 use crate::contract::{AgentStatus, MessageAction, MessageKind, StepOutput, StepState};
 use crate::error::{Error, Result, refuse};
@@ -220,12 +220,12 @@ impl AgentService {
         let ended_at = iso(self.now());
         let (worktree, claude_dir, until) = (asked.worktree_path, self.0.deps.claude_dir.clone(), ended_at.clone());
         // The transcripts of a long session weigh tens of megabytes: read off the runtime thread.
-        let (head_sha, usage) = blocking(move || {
-            let usage = match (&session.session_id, &session.started_at) {
-                (Some(session_id), Some(started_at)) => read_usage(&claude_dir, session_id, started_at, &until),
+        let (head_sha, activity) = blocking(move || {
+            let activity = match (&session.session_id, &session.started_at) {
+                (Some(session_id), Some(started_at)) => read_activity(&claude_dir, session_id, started_at, &until),
                 _ => None,
             };
-            (foundry_git::head_commit(&worktree), usage)
+            (foundry_git::head_commit(&worktree), activity)
         })
         .await?;
         // Nothing awaits from here on: of two calls for the same step, the second finds it closed.
@@ -261,7 +261,8 @@ impl AgentService {
                 output: Some(Some(output)),
                 findings: Some(findings),
                 head_sha: Some(head_sha),
-                usage: Some(usage),
+                usage: Some(activity.map(|activity| activity.usage)),
+                tool_calls: Some(activity.map(|activity| activity.tool_calls)),
                 ..StepPatch::default()
             },
         )?;
