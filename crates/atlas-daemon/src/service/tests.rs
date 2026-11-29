@@ -897,6 +897,16 @@ mod validation_by_the_orchestrator {
     }
 
     #[tokio::test]
+    async fn sends_back_a_step_waiting_for_approval_when_the_agent_is_archived() {
+        let env = Env::new();
+        let (agent, _wakeups, closing) = handed_over(&env).await;
+        env.service.archive(&agent.id).expect("archive");
+        let refused = closing.await.expect("join").expect_err("sent back").to_string();
+        assert!(refused.contains("agent archivé"), "{refused}");
+        assert_ne!(env.agent(&agent.id).step_id, "plan");
+    }
+
+    #[tokio::test]
     async fn approves_the_step_as_it_stands_when_the_orchestrator_never_answers() {
         let env = Env::new();
         let (agent, _wakeups, closing) = handed_over(&env).await;
