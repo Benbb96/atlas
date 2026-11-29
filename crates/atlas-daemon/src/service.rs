@@ -101,6 +101,8 @@ pub enum Event {
     Reset,
     /// The factory changed language: the catalogue and every text to come are in the new one.
     Language,
+    /// A brick was added, changed, disabled or enabled again.
+    Catalogue,
     /// The machine started or stopped being kept awake for the agents.
     KeepingAwake(bool),
 }
@@ -586,11 +588,31 @@ impl AgentService {
             apply_change(&deps.home, &self.catalogue(), &deps.config.default_steps, change)?;
             // Read at once, so the next run of the orchestrator already describes it.
             self.catalogue();
+            self.emit(Event::Catalogue);
         }
         *pending = Some(decision);
         let message = self.store().set_message_actions(message_id, &actions)?;
         self.emit(Event::Message(Box::new(message.clone())));
         Ok(message)
+    }
+
+    /// The master puts a brick out of service, or back in, from the settings: the same checks as
+    /// a change the orchestrator proposes, without the proposal.
+    pub fn set_brick_enabled(&self, brick_id: &str, is_enabled: bool) -> Result<()> {
+        let change = if is_enabled {
+            CatalogueChange::Enable {
+                id: brick_id.to_owned(),
+            }
+        } else {
+            CatalogueChange::Disable {
+                id: brick_id.to_owned(),
+            }
+        };
+        let deps = &self.0.deps;
+        apply_change(&deps.home, &self.catalogue(), &deps.config.default_steps, &change)?;
+        self.catalogue();
+        self.emit(Event::Catalogue);
+        Ok(())
     }
 
     fn warn_master_with(&self, text: &str, agent_id: Option<&str>, actions: Vec<MessageAction>) -> Result<ChatMessage> {

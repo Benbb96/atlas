@@ -139,6 +139,17 @@ export const en: Messages = {
     openSessionOf: (ticketRef: string) => `Open the session of ${ticketRef}`,
     cardKind: { launch: 'Launch', decision: 'Decision', workflow: 'Workflow changed', 'merge-request': 'Merge request' },
   },
+  settings: {
+    open: 'Settings',
+    title: 'Settings',
+    description: 'What the factory offers the orchestrator and adds by itself.',
+    bricks: 'Bricks',
+    bricksHint: 'A disabled brick joins no new workflow; the agents that already have it keep it.',
+    runByAtlas: 'Run by Atlas',
+    toggle: (name: string) => `Brick ${name} in service`,
+    failed: 'The change did not go through. Is the daemon answering?',
+    close: 'Close',
+  },
   mergeRequest: {
     listLabel: 'Merge requests',
     open: 'Open the MR',

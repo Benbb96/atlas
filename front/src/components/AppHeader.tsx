@@ -9,6 +9,7 @@ import { AtlasLogo } from './AtlasLogo';
 import { FilterPills } from './FilterPills';
 import { KeepAwakeIndicator } from './KeepAwakeIndicator';
 import { LanguageToggle } from './LanguageToggle';
+import { SettingsDialog } from './SettingsDialog';
 import { ThemeToggle } from './ThemeToggle';
 
 interface AppHeaderProps {
@@ -28,6 +29,7 @@ export function AppHeader({ agents, activeFilter, isOffline, isKeepingAwake, sho
         <AtlasLogo />
         <LanguageToggle />
         <ThemeToggle />
+        <SettingsDialog />
         {isKeepingAwake && <KeepAwakeIndicator />}
         {isOffline && (
           <span role="status" className="text-[13px] text-blocked-text">

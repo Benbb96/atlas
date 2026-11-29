@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import type { CatalogueDecision, Language, LanguageInput, PostMessageInput } from '@/lib/contract';
+import type { BrickEnabledInput, CatalogueDecision, Language, LanguageInput, PostMessageInput } from '@/lib/contract';
 import { daemonFetch } from '@/lib/daemon-connection';
 
 /** A call the daemon answered with an error; `refusal` is the reason it gave, when it gave one in words. */
@@ -70,6 +70,12 @@ export function closeAgent(agentId: string): Promise<void> {
 
 export function archiveAgent(agentId: string): Promise<void> {
   return postJson(`/api/agents/${encodeURIComponent(agentId)}/archive`);
+}
+
+/** Puts a brick out of service or back in; the daemon refuses what would break the catalogue, and says why. */
+export function setBrickEnabled(brickId: string, isEnabled: boolean): Promise<void> {
+  const input: BrickEnabledInput = { isEnabled };
+  return postJson(`/api/bricks/${encodeURIComponent(brickId)}/enabled`, input);
 }
 
 /** Applies or refuses the change to the catalogue a message proposes; the daemon checks an applied one again first. */

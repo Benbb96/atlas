@@ -139,6 +139,17 @@ export const fr = {
     openSessionOf: (ticketRef: string) => `Ouvrir la session de ${ticketRef}`,
     cardKind: { launch: 'Lancement', decision: 'Décision', workflow: 'Parcours modifié', 'merge-request': 'Merge request' },
   },
+  settings: {
+    open: 'Paramètres',
+    title: 'Paramètres',
+    description: "Ce que l'usine propose à l'orchestrateur et ajoute d'elle-même.",
+    bricks: 'Briques',
+    bricksHint: "Une brique désactivée n'entre plus dans aucun nouveau parcours ; les agents qui l'ont déjà la gardent.",
+    runByAtlas: 'Exécutée par Atlas',
+    toggle: (name: string) => `Brique ${name} en service`,
+    failed: "Le changement n'a pas abouti. Le daemon répond-il ?",
+    close: 'Fermer',
+  },
   mergeRequest: {
     listLabel: 'Merge requests',
     open: 'Ouvrir la MR',

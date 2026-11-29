@@ -503,6 +503,14 @@ pub struct Snapshot {
     pub is_keeping_awake: bool,
 }
 
+/// Body of `POST /api/bricks/:id/enabled`: the master puts a brick out of service or back in.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrickEnabledInput {
+    pub is_enabled: bool,
+}
+
 /// Body of `POST /api/language`: the language the master picks for the whole factory.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1197,6 +1205,7 @@ mod tests {
             declare::<MessageRole>(&config),
             declare::<ChatMessage>(&config),
             declare::<BrickSummary>(&config),
+            declare::<BrickEnabledInput>(&config),
             declare::<Snapshot>(&config),
             declare::<ServerEvent>(&config),
             declare::<TerminalServerEvent>(&config),

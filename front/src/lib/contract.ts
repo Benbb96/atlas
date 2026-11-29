@@ -230,6 +230,11 @@ isWatch: boolean,
  */
 maxPasses: number | null, };
 
+/**
+ * Body of `POST /api/bricks/:id/enabled`: the master puts a brick out of service or back in.
+ */
+export type BrickEnabledInput = { isEnabled: boolean, };
+
 export type Snapshot = { 
 /**
  * The language the daemon speaks, which the page speaks too.

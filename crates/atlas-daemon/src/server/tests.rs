@@ -209,6 +209,44 @@ mod rest_api {
     }
 
     #[tokio::test]
+    async fn puts_a_brick_out_of_service_and_back_from_the_settings() {
+        let factory = factory();
+        let is_disabled = |state: Value, id: &str| {
+            state["bricks"]
+                .as_array()
+                .expect("bricks")
+                .iter()
+                .find(|brick| brick["id"] == id)
+                .expect("brick")["isDisabled"]
+                .clone()
+        };
+        // A brick another one in service depends on stays: the master is told why.
+        let refused = factory
+            .post(
+                "/api/bricks/address-threads/enabled",
+                Some(json!({ "isEnabled": false })),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.json()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                json!({ "error": "le catalogue ne tiendrait plus : mr-watch : fixedBy cite une brique désactivée (address-threads)" })
+            )
+        );
+        let disabled = factory
+            .post("/api/bricks/mr-watch/enabled", Some(json!({ "isEnabled": false })))
+            .await;
+        assert_eq!(disabled.status, StatusCode::NO_CONTENT);
+        assert_eq!(is_disabled(factory.get("/api/state").await.json(), "mr-watch"), true);
+        let enabled = factory
+            .post("/api/bricks/mr-watch/enabled", Some(json!({ "isEnabled": true })))
+            .await;
+        assert_eq!(enabled.status, StatusCode::NO_CONTENT);
+        assert_eq!(is_disabled(factory.get("/api/state").await.json(), "mr-watch"), false);
+    }
+
+    #[tokio::test]
     async fn refuses_requests_that_do_not_target_localhost() {
         let factory = factory();
         let answer = factory

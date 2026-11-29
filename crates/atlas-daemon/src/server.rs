@@ -28,9 +28,9 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::contract::{
-    BrickSummary, CatalogueDecisionInput, CreateAgentInput, DAEMON_NAME, DAEMON_VERSION, DaemonHealth, Issue,
-    LanguageInput, MessageRole, PostMessageInput, ServerEvent, Snapshot, TerminalClientEvent, TerminalServerEvent,
-    parse_repo_note,
+    BrickEnabledInput, BrickSummary, CatalogueDecisionInput, CreateAgentInput, DAEMON_NAME, DAEMON_VERSION,
+    DaemonHealth, Issue, LanguageInput, MessageRole, PostMessageInput, ServerEvent, Snapshot, TerminalClientEvent,
+    TerminalServerEvent, parse_repo_note,
 };
 use crate::error::{Error, Result};
 use crate::mcp::McpServer;
@@ -359,6 +359,18 @@ async fn add_global_note(State(state): State<AppState>, body: Bytes) -> Response
     }
 }
 
+/// The master puts a brick out of service or back in; every client is told with a new snapshot.
+async fn set_brick_enabled(State(state): State<AppState>, Path(id): Path<String>, body: Bytes) -> Response {
+    let input: BrickEnabledInput = match parse_body(&body, Ok) {
+        Ok(input) => input,
+        Err(response) => return *response,
+    };
+    match state.service.set_brick_enabled(&id, input.is_enabled) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error, StatusCode::UNPROCESSABLE_ENTITY),
+    }
+}
+
 /// The master picks the language of the factory; every client is told with a new snapshot.
 async fn set_language(State(state): State<AppState>, body: Bytes) -> Response {
     let input: LanguageInput = match parse_body(&body, Ok) {
@@ -546,8 +558,8 @@ async fn send_json(socket: &mut WebSocket, event: &impl serde::Serialize) -> boo
 /// What a client is sent for an event; none for one it does not hear of as such.
 fn to_server_event(event: Event) -> Option<ServerEvent> {
     Some(match event {
-        // Told with a whole snapshot, which carries the language.
-        Event::Language => return None,
+        // Told with a whole snapshot, which carries the language and the catalogue.
+        Event::Language | Event::Catalogue => return None,
         // An archived agent left the board: its last update must not bring it back.
         Event::Agent(agent) if agent.archived_at.is_some() => return None,
         Event::Agent(agent) => ServerEvent::Agent {
@@ -594,7 +606,7 @@ async fn factory_socket(mut socket: WebSocket, state: AppState) {
         tokio::select! {
             event = events.recv() => {
                 let is_sent = match event {
-                    Ok(Event::Language) => send_snapshot(&mut socket, &state).await,
+                    Ok(Event::Language | Event::Catalogue) => send_snapshot(&mut socket, &state).await,
                     Ok(event) => match to_server_event(event) {
                         Some(event) => send_json(&mut socket, &event).await,
                         None => true,
@@ -711,6 +723,7 @@ pub fn build_router(deps: ServerDeps) -> Router {
         .route("/api/messages/{id}/catalogue-change", post(decide_catalogue_change))
         .route("/api/orchestrator/reset", post(reset_orchestrator))
         .route("/api/language", post(set_language))
+        .route("/api/bricks/{id}/enabled", post(set_brick_enabled))
         .route("/api/messages", post(post_message))
         .route("/hooks/{event}", post(run_hook))
         .route(
