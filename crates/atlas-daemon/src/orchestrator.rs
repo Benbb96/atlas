@@ -114,7 +114,7 @@ async fn run_claude(
         environment.iter().map(|(key, value)| (key.as_str(), value.as_str())),
     );
     // The prompt goes through stdin and the system prompt through a file: no free text in the
-    // command line, so no quoting issue even when Windows runs `claude` through cmd.exe.
+    // command line for cmd.exe to reinterpret when Windows runs `claude` through its shim.
     let mut child = Command::new(&resolved.file)
         .args(&resolved.prefix)
         .args([
