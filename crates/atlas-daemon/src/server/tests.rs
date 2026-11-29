@@ -1132,3 +1132,11 @@ fn launches_from_the_api_with_the_same_input_as_the_orchestrator() {
         (Some(true), Some("fix"))
     );
 }
+
+#[test]
+fn tells_a_secret_from_a_guess_of_any_length() {
+    assert!(is_same_secret("abc", "abc"));
+    for guess in ["abd", "ab", "abcd", ""] {
+        assert!(!is_same_secret(guess, "abc"), "{guess}");
+    }
+}

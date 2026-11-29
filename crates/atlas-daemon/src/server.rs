@@ -98,6 +98,16 @@ pub(crate) fn agent_token(token: &str, agent_id: &str) -> String {
         .collect()
 }
 
+/// Compares two secrets in a time that does not tell how much of a guess was right.
+fn is_same_secret(given: &str, expected: &str) -> bool {
+    given.len() == expected.len()
+        && given
+            .bytes()
+            .zip(expected.bytes())
+            .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+            == 0
+}
+
 fn bearer(request: &Request) -> Option<&str> {
     request
         .headers()
@@ -127,7 +137,7 @@ fn holds_agent_token(request: &Request, token: &str) -> bool {
 }
 
 fn holds_token(request: &Request, token: &str) -> bool {
-    if bearer(request) == Some(token) {
+    if bearer(request).is_some_and(|given| is_same_secret(given, token)) {
         return true;
     }
     // A page cannot set a header on a WebSocket: the shell gives the token in the address instead.
@@ -136,7 +146,8 @@ fn holds_token(request: &Request, token: &str) -> bool {
         && uri.query().is_some_and(|query| {
             query
                 .split('&')
-                .any(|pair| pair.split_once('=') == Some((TOKEN_PARAMETER, token)))
+                .filter_map(|pair| pair.split_once('='))
+                .any(|(name, value)| name == TOKEN_PARAMETER && is_same_secret(value, token))
         })
 }
 
