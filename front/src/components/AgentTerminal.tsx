@@ -6,6 +6,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { TERMINAL_SCROLLBACK_LINES, type TerminalClientEvent } from '@/lib/contract';
+import { registerTextSurface } from '@/lib/context-menu';
 import { websocketUrl } from '@/lib/daemon-connection';
 import { messages } from '@/lib/i18n';
 import { parseTerminalServerEvent } from '@/lib/socket-events';
@@ -127,9 +128,19 @@ function openTerminal(container: HTMLElement, agentId: string): () => void {
   const unsubscribeTheme = subscribeTheme(() => {
     terminal.options.theme = terminalTheme();
   });
+  // Its text lives in a canvas, out of the DOM selection the context menu reads elsewhere.
+  const unregisterSurface = registerTextSurface(container, {
+    selectedText: () => terminal.getSelection(),
+    paste: (text) => {
+      terminal.paste(text);
+      terminal.focus();
+    },
+    selectAll: () => terminal.selectAll(),
+  });
   if (!isTypingElsewhere(container)) terminal.focus();
 
   return () => {
+    unregisterSurface();
     unsubscribeTheme();
     observer.disconnect();
     input.dispose();

@@ -3,6 +3,7 @@
 
 import { useEffect, useState, type ReactElement } from 'react';
 import type { AgentView, ChatMessage } from '@/lib/contract';
+import { writeClipboardText } from '@/lib/clipboard';
 import { formatMessageTime } from '@/lib/time';
 import { useMessages } from '@/hooks/use-messages';
 import { ChatMessageCard } from './ChatMessageCard';
@@ -39,13 +40,7 @@ function CopyButton({ text }: { text: string }): ReactElement {
   }, [isCopied]);
 
   const copy = (): void => {
-    // Missing outside a secure context or in an old webview: the copy fails instead of throwing.
-    const clipboard = navigator.clipboard as Clipboard | undefined;
-    if (clipboard === undefined) {
-      setIsCopied(false);
-      return;
-    }
-    clipboard.writeText(text).then(
+    writeClipboardText(text).then(
       () => setIsCopied(true),
       () => setIsCopied(false),
     );

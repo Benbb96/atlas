@@ -137,6 +137,14 @@ export const fr = {
     openSessionOf: (ticketRef: string) => `Ouvrir la session de ${ticketRef}`,
     cardKind: { launch: 'Lancement', decision: 'Décision', workflow: 'Parcours modifié' },
   },
+  contextMenu: {
+    cut: 'Couper',
+    copy: 'Copier',
+    paste: 'Coller',
+    selectAll: 'Tout sélectionner',
+    openLink: 'Ouvrir le lien',
+    copyLink: "Copier l'adresse du lien",
+  },
   actions: {
     archive: 'Archiver',
     failedRetry: 'Échec, réessayer',

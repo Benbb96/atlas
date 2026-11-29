@@ -4,6 +4,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { AppContextMenu } from './components/AppContextMenu';
 import { DaemonGate } from './components/DaemonGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { tellShellLanguage } from './lib/daemon-connection';
@@ -26,9 +27,11 @@ subscribeLanguage(() => tellShellLanguage(currentLanguage()));
 createRoot(root).render(
   <StrictMode>
     <ErrorBoundary>
-      <DaemonGate>
-        <App />
-      </DaemonGate>
+      <AppContextMenu>
+        <DaemonGate>
+          <App />
+        </DaemonGate>
+      </AppContextMenu>
     </ErrorBoundary>
   </StrictMode>,
 );

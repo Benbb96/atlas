@@ -229,6 +229,8 @@ fn main() {
     atlas_i18n::set_current(Language::system());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_factory(app)))
+        // The page's context menu pastes through it: WebKit's own clipboard read asks for a second click.
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Startup(Mutex::new(())))
         .invoke_handler(tauri::generate_handler![connect_to_daemon, set_language])
         .setup(|app| {

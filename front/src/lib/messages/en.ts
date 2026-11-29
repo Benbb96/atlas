@@ -137,6 +137,14 @@ export const en: Messages = {
     openSessionOf: (ticketRef: string) => `Open the session of ${ticketRef}`,
     cardKind: { launch: 'Launch', decision: 'Decision', workflow: 'Workflow changed' },
   },
+  contextMenu: {
+    cut: 'Cut',
+    copy: 'Copy',
+    paste: 'Paste',
+    selectAll: 'Select all',
+    openLink: 'Open link',
+    copyLink: 'Copy link address',
+  },
   actions: {
     archive: 'Archive',
     failedRetry: 'Failed, retry',
