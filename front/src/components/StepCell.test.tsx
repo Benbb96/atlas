@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Benjamin Bonneton and the Cairn Foundry contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeAgent, makeStep } from '@/test/fixtures';
 import { StepCell } from './StepCell';
@@ -34,6 +34,43 @@ describe('StepCell', () => {
     expect(screen.getByText('420 k').textContent).toContain('tokens');
   });
 
+  it('opens the recap of a done step: time, model, tools and each kind of token', () => {
+    renderStep(
+      makeStep({
+        name: 'Relecture',
+        state: 'done',
+        pass: 2,
+        model: 'opus',
+        startedAt: '2026-11-22T20:00:00.000Z',
+        endedAt: '2026-11-22T20:30:00.000Z',
+        waitMs: 10 * 60_000,
+        usage: { inputTokens: 1200, outputTokens: 340, cacheReadTokens: 5600, cacheWriteTokens: 80 },
+        toolCalls: 42,
+        findings: 3,
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Relecture.*voir le récapitulatif/ }));
+    const recap = within(screen.getByRole('dialog'));
+    const value = (term: string) => recap.getByText(term).nextElementSibling?.textContent;
+    expect(value('Durée active')).toBe('20 min');
+    expect(value('Attente du maître')).toBe('10 min');
+    expect(value('Modèle')).toBe('opus');
+    expect(value("Appels d'outils")).toBe('42');
+    expect(value('Problèmes relevés')).toBe('3');
+    expect(value('Tokens en entrée')).toBe(new Intl.NumberFormat('fr-FR').format(1200));
+    expect(value('Cache relu')).toBe(new Intl.NumberFormat('fr-FR').format(5600));
+    expect(recap.getByText('passe 2')).toBeTruthy();
+  });
+
+  it('says what a recap could not measure', () => {
+    renderStep(makeStep({ state: 'done', startedAt: '2026-11-22T20:00:00.000Z', endedAt: '2026-11-22T20:30:00.000Z' }));
+    fireEvent.click(screen.getByRole('button'));
+    const recap = within(screen.getByRole('dialog'));
+    expect(recap.getByText("Appels d'outils").nextElementSibling?.textContent).toBe('non mesuré');
+    expect(recap.getByText('Tokens').nextElementSibling?.textContent).toBe('non mesuré');
+    expect(recap.queryByText('Attente du maître')).toBeNull();
+  });
+
   it('leaves the tokens out when the usage is unknown', () => {
     renderStep(makeStep({ state: 'done', startedAt: '2026-11-22T20:00:00.000Z', endedAt: '2026-11-22T20:30:00.000Z' }));
     expect(screen.queryByText(/tokens/)).toBeNull();
@@ -43,6 +80,7 @@ describe('StepCell', () => {
     renderStep(makeStep({ state: 'external', startedAt: '2026-11-22T20:00:00.000Z', endedAt: '2026-11-22T20:30:00.000Z' }));
     expect(screen.getByText('hors Atlas')).toBeTruthy();
     expect(screen.queryByText(/min/)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('puts the brick name in an upcoming slot', () => {

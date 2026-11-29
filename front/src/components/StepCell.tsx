@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { ReactElement } from 'react';
+import { Popover } from 'radix-ui';
 import type { AgentStepView, AgentView } from '@/lib/contract';
 import { cn } from 'cn';
 import { activeMs, formatTokens, passLabel, weightedTokens } from '@/lib/steps';
 import { formatDuration } from '@/lib/time';
 import { useMessages } from '@/hooks/use-messages';
 import { AgentCard } from './AgentCard';
+import { StepRecap } from './StepRecap';
 
 interface StepCellProps {
   agent: AgentView;
@@ -22,8 +24,9 @@ function FinishedStep({ step }: { step: AgentStepView }): ReactElement {
   const isExternal = step.state === 'external';
   const duration = isExternal ? null : activeMs(step);
   const pass = passLabel(step.pass, messages);
-  return (
-    <div className="flex h-[104px] flex-col justify-between rounded-[10px] border bg-background/60 dark:bg-card/60 p-3 text-muted-foreground">
+  const look = 'flex h-[104px] w-full flex-col justify-between rounded-[10px] border bg-background/60 dark:bg-card/60 p-3 text-left text-muted-foreground';
+  const content = (
+    <>
       <span className="flex min-w-0 items-baseline gap-2">
         <span className="truncate text-[13px] font-medium text-foreground">{step.name}</span>
         {pass !== null && <span className="flex-none text-xs">{pass}</span>}
@@ -44,7 +47,38 @@ function FinishedStep({ step }: { step: AgentStepView }): ReactElement {
           </>
         )}
       </span>
-    </div>
+    </>
+  );
+  // Atlas measured nothing of a step done outside it: there is no recap to open.
+  if (isExternal) {
+    return <div className={look}>{content}</div>;
+  }
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className={cn(
+            look,
+            'nodrag nopan cursor-pointer outline-none transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none hover:border-foreground/25 focus-visible:border-foreground/25 focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:border-foreground/25',
+          )}
+        >
+          {content}
+          <span className="sr-only">{messages.steps.recap.open}</span>
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          className="z-50 w-72 rounded-[10px] border bg-popover p-3 text-popover-foreground shadow-[0_1px_2px_rgba(16,18,23,0.06),0_8px_24px_-8px_rgba(16,18,23,0.25)] outline-none animate-in fade-in zoom-in-95 duration-150 motion-reduce:animate-none"
+        >
+          <StepRecap step={step} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }
 
