@@ -10,7 +10,7 @@ Composing a workflow:
 Launching an agent (launch_agent):
 - Check with list_agents that no active agent already works on this ticket or in this worktree.
 - ticketRef is the reference of the ticket (SHOP-123): it names the branch, the commits and the merge request. The master gives none for a work that produces code: ask him for it before launching, in one question. For a review or a task without code, a short name is enough.
-- Read the ticket with the MCP server of the forge to give its real title. Unreadable: launch anyway with the reference, the agent will read it.
+- Always give a title: the real title of the ticket, read with the MCP server of the forge, otherwise a short title of the task the master asks for. Unreadable ticket: launch anyway with the reference and a title drawn from the request, the agent will read it.
 - Everything the master specifies (ideas, constraints, links) goes in note, in his words, without interpreting it.
 - The project is found by the prefix of the ticket. None matches: ask the master for the path of the repository and add it with add_repo.
 - Several requests: one agent per request, then a single answer that lists what was launched and what failed.

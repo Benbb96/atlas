@@ -28,6 +28,14 @@ describe('BoardRow', () => {
   it('shows the other projects as tags next to the project name', () => {
     renderRow(makeAgent({ extraRepos: ['api', 'docs'] }));
     const heading = screen.getByRole('heading');
-    expect(heading.textContent).toBe('PROJ-1projapidocs');
+    expect(heading.textContent).toBe('PROJ-1: Export CSVprojapidocs');
+  });
+
+  it('names the workflow by its ticket and its title, the ticket alone when it has no title', () => {
+    const { unmount } = renderRow(makeAgent());
+    expect(screen.getByRole('region', { name: 'PROJ-1: Export CSV, proj' })).toBeTruthy();
+    unmount();
+    renderRow(makeAgent({ title: 'PROJ-1' }));
+    expect(screen.getByRole('heading').textContent).toBe('PROJ-1proj');
   });
 });

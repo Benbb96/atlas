@@ -183,7 +183,9 @@
           "type": "string"
         },
         "title": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "description": "Short title of the task, three to eight words in the language of the master, without the reference: the board names the workflow ticketRef: title."
         },
         "note": {
           "description": "Ideas, instructions and links of the master for the agent, in his words.",
@@ -221,7 +223,8 @@
       "required": [
         "ticketRef",
         "steps",
-        "reason"
+        "reason",
+        "title"
       ]
     }
   },
