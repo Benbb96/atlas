@@ -150,6 +150,22 @@ fn absolute(path: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(path))
 }
 
+/// The branch checked out in the main working tree (or the HEAD of a bare repository), else the
+/// default branch of `origin`: a detached head names no branch, and "HEAD" stored as the base
+/// would compare the work to whatever commit that folder sits on later.
+fn default_base_branch(repo_root: &str) -> Result<String, WorkspaceError> {
+    if let Ok(branch) = git(repo_root, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        return Ok(branch);
+    }
+    git(
+        repo_root,
+        &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .ok()
+    .and_then(|remote| remote.strip_prefix("origin/").map(str::to_owned))
+    .ok_or(WorkspaceError::MainWorktreeDetached)
+}
+
 /// Finds or creates the folder a piece of work happens in:
 /// - `in_place`: the main working tree, on the branch checked out there;
 /// - `worktree_path`: that existing worktree;
@@ -186,7 +202,7 @@ pub fn prepare_workspace(request: &WorkspaceRequest) -> Result<Workspace, Worksp
         .ok_or_else(|| WorkspaceError::Git("git worktree list : aucun dossier".to_owned()))?;
     let base_branch = match &request.base_branch {
         Some(base) => base.clone(),
-        None => git(&repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        None => default_base_branch(&repo_root)?,
     };
     let existing = |entry: &WorktreeEntry, branch: &str| Workspace {
         repo_root: repo_root.clone(),
@@ -546,6 +562,26 @@ mod tests {
         })
         .expect("workspace");
         assert!(git(&workspace.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err());
+    }
+
+    #[test]
+    fn takes_the_default_branch_of_origin_as_base_when_the_main_folder_is_detached() {
+        let (_dir, root, _ahead) = repository_with_origin();
+        run(&root, &["fetch", "--quiet", "origin"]);
+        run(&root, &["remote", "set-head", "origin", "--auto"]);
+        run(&root, &["checkout", "--quiet", "--detach"]);
+        let workspace = prepare_workspace(&request(&root, "wt")).expect("workspace");
+        assert_eq!(workspace.base_branch, "main");
+    }
+
+    #[test]
+    fn refuses_a_detached_main_folder_when_nothing_names_a_base() {
+        let (_dir, root) = repository();
+        run(&root, &["checkout", "--quiet", "--detach"]);
+        assert_eq!(
+            prepare_workspace(&request(&root, "wt")),
+            Err(WorkspaceError::MainWorktreeDetached)
+        );
     }
 
     #[test]
