@@ -329,7 +329,19 @@ impl AgentService {
                     self.store().insert_step_after(agent_id, &step.id, &fix)?;
                 }
                 let refreshed = self.store().require_agent(agent_id)?;
-                if let Some(fix_step) = refreshed.upcoming_steps().next() {
+                let mut upcoming = refreshed.upcoming_steps();
+                if let Some(fix_step) = upcoming.next() {
+                    // A recheck already planned after the fix gives way to the numbered next pass:
+                    // kept, both would reread the same commits.
+                    if let Some(recheck) = upcoming.next().filter(|recheck| recheck.brick_id == step.brick_id) {
+                        self.store().update_step(
+                            &recheck.id,
+                            StepPatch {
+                                state: Some(StepState::Skipped),
+                                ..StepPatch::default()
+                            },
+                        )?;
+                    }
                     let pass = step.pass + 1;
                     let next_pass = NewStep {
                         brick_id: step.brick_id.clone(),
@@ -572,9 +584,13 @@ impl AgentService {
     /// Numbers the review passes of `steps` after those the agent already ran: a pass the master asks
     /// for once the reviews stopped is the next one, so it rereads only the fix commits and the cap
     /// still holds.
-    fn continue_passes(&self, history: &[&StepRecord], mut steps: Vec<NewStep>) -> Result<Vec<NewStep>> {
+    pub(super) fn continue_passes(&self, history: &[&StepRecord], mut steps: Vec<NewStep>) -> Result<Vec<NewStep>> {
         let mut last_pass: HashMap<String, u32> = HashMap::new();
-        for step in history.iter().filter(|step| step.state == StepState::Done) {
+        // A pass under way counts as run: the next one follows it.
+        for step in history
+            .iter()
+            .filter(|step| matches!(step.state, StepState::Done | StepState::Current))
+        {
             let pass = last_pass.entry(step.brick_id.clone()).or_default();
             *pass = (*pass).max(step.pass);
         }

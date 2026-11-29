@@ -105,7 +105,8 @@ impl AgentService {
         self.assert_folder_free(&workspace.path, None)?;
         self.trust(&workspace.repo_root);
 
-        let mut steps = self.new_steps(&brick_ids, input.task_model.as_deref())?;
+        // Two review passes asked for at launch are the first and the second, not twice the first.
+        let mut steps = self.continue_passes(&[], self.new_steps(&brick_ids, input.task_model.as_deref())?)?;
         for (index, step) in steps.iter_mut().enumerate() {
             match index.cmp(&start_index) {
                 std::cmp::Ordering::Less => step.state = StepState::External,

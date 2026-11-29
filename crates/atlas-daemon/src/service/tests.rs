@@ -1012,7 +1012,56 @@ mod review_passes {
         env.close_review_step(&agent.id, 0).await;
         assert_eq!(
             env.path(&agent.id)[2..],
-            ["review:done", "correction:skipped", "review:skipped", "ship:current"]
+            ["review:done", "correction:skipped", "review#2:skipped", "ship:current"]
+        );
+    }
+
+    #[tokio::test]
+    async fn numbers_a_pass_planned_during_a_running_one_after_it() {
+        let env = Env::new();
+        let agent = at_review(&env).await;
+        env.service
+            .set_workflow(
+                &agent.id,
+                &ids(&["correction", "review", "ship"]),
+                "revoir après correction",
+            )
+            .expect("workflow");
+        assert_eq!(
+            env.path(&agent.id)[4..],
+            [
+                "review:current",
+                "correction:upcoming",
+                "review#2:upcoming",
+                "ship:upcoming"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_the_planned_recheck_once_as_the_next_pass_when_the_first_pass_finds_issues() {
+        let env = Env::new();
+        let agent = env
+            .launch_with(&[
+                "qualification",
+                "implementation",
+                "review",
+                "correction",
+                "review",
+                "ship",
+            ])
+            .await;
+        env.walk_to(&agent.id, "review").await;
+        env.close_review_step(&agent.id, 2).await;
+        assert_eq!(
+            env.path(&agent.id)[2..],
+            [
+                "review:done",
+                "correction:current",
+                "review#2:upcoming",
+                "review#2:skipped",
+                "ship:upcoming"
+            ]
         );
     }
 
