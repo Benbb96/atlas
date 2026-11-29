@@ -552,8 +552,27 @@ impl AgentService {
         self.open_step_session_or_block(agent_id, true, None)
     }
 
+    /// Closes the session at the master's request. An agent at work is shown stopped: nothing
+    /// would move it on, and its exit is no longer reported once Atlas closed the session itself.
     pub fn close(&self, agent_id: &str) -> Result<()> {
-        self.close_session(agent_id, "closed by the master", Duration::ZERO)
+        let agent = self.store().require_agent(agent_id)?;
+        let has_session = self.has_live_session(agent_id);
+        self.close_session(agent_id, "closed by the master", Duration::ZERO)?;
+        if has_session && agent.status == AgentStatus::Working && agent.current_step().is_some() {
+            self.update(
+                agent_id,
+                AgentPatch {
+                    status: Some(AgentStatus::Blocked),
+                    status_reason: Some(Some(tr!(
+                        "session fermée par le maître : rouvrez-la pour qu'il reprenne",
+                        "session closed by the master: reopen it so that it resumes"
+                    ))),
+                    waiting_since: Some(Some(agent.waiting_since.clone().unwrap_or_else(|| iso(self.now())))),
+                    ..AgentPatch::default()
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// After a daemon restart no PTY survives: the sessions the store still believes live are

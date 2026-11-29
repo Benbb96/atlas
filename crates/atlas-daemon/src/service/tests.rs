@@ -1477,6 +1477,23 @@ mod sessions {
     }
 
     #[tokio::test]
+    async fn shows_stopped_an_agent_at_work_whose_session_the_master_closes() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        env.service.close(&agent.id).expect("close");
+        let closed = env.agent(&agent.id);
+        assert_eq!(closed.status, AgentStatus::Blocked);
+        assert!(
+            closed
+                .status_reason
+                .expect("reason")
+                .starts_with("session fermée par le maître")
+        );
+        env.service.resume(&agent.id, None).expect("resume");
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Working);
+    }
+
+    #[tokio::test]
     async fn reopens_the_last_session_of_a_delivered_agent() {
         let env = Env::new();
         let agent = env.launch_with(&["tache"]).await;
