@@ -64,10 +64,10 @@ impl AgentService {
             },
         )?;
         Ok(Some(
-            "Ton étape Atlas n'est pas close, et personne ne reprendra ton travail si tu t'arrêtes ici. \
-             Si tu n'as pas encore lu ses instructions ou si tu as un doute sur ce qui est attendu, appelle next_step. \
-             S'il reste du travail, continue-le. Si l'étape est finie et vérifiée, appelle complete_step. \
-             S'il te faut une décision du maître, appelle ask_user ; si tu ne peux pas avancer, block.",
+            "Your Atlas step is not closed, and nobody will take your work over if you stop here. \
+             If you have not read its instructions yet or are unsure what is expected, call next_step. \
+             If work is left, carry on with it. If the step is finished and checked, call complete_step. \
+             If you need a decision from the master, call ask_user; if you cannot move on, call block.",
         ))
     }
 

@@ -1517,7 +1517,7 @@ mod the_stop_hook {
                     .on_stop(&agent.id)
                     .expect("stop")
                     .expect("refused")
-                    .starts_with("Ton étape Atlas n'est pas close")
+                    .starts_with("Your Atlas step is not closed")
             );
         }
         assert_eq!(env.service.on_stop(&agent.id).expect("stop"), None);
