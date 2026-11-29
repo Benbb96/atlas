@@ -115,11 +115,17 @@ pub fn send(port: u16, request: &Request<'_>, timeout: Duration) -> Result<Respo
     stream.write_all(body.as_bytes())?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;
-    parse_response(&String::from_utf8_lossy(&raw))
+    parse_response(&raw)
 }
 
-fn parse_response(raw: &str) -> Result<Response, LinkError> {
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
+/// The answer read back from raw bytes: a character cut between two chunks only holds once the
+/// chunks are joined again.
+fn parse_response(raw: &[u8]) -> Result<Response, LinkError> {
+    let (head, body) = match raw.windows(4).position(|window| window == b"\r\n\r\n") {
+        Some(end) => (&raw[..end], &raw[end + 4..]),
+        None => (raw, &[][..]),
+    };
+    let head = String::from_utf8_lossy(head);
     let status = head
         .split_whitespace()
         .nth(1)
@@ -133,22 +139,27 @@ fn parse_response(raw: &str) -> Result<Response, LinkError> {
     let body = if is_chunked {
         decode_chunked(body).ok_or(LinkError::InvalidResponse)?
     } else {
-        body.to_owned()
+        body.to_vec()
     };
-    Ok(Response { status, body })
+    Ok(Response {
+        status,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
 }
 
 /// A chunked body put back together; none when it is cut short or malformed.
-fn decode_chunked(mut rest: &str) -> Option<String> {
-    let mut decoded = String::new();
+fn decode_chunked(mut rest: &[u8]) -> Option<Vec<u8>> {
+    let mut decoded = Vec::new();
     loop {
-        let (size_line, after) = rest.split_once("\r\n")?;
+        let line_end = rest.windows(2).position(|window| window == b"\r\n")?;
+        let size_line = std::str::from_utf8(&rest[..line_end]).ok()?;
+        let after = &rest[line_end + 2..];
         let size = usize::from_str_radix(size_line.split(';').next()?.trim(), 16).ok()?;
         if size == 0 {
             return Some(decoded);
         }
-        decoded.push_str(after.get(..size)?);
-        rest = after.get(size..)?.strip_prefix("\r\n")?;
+        decoded.extend_from_slice(after.get(..size)?);
+        rest = after.get(size..)?.strip_prefix(b"\r\n")?;
     }
 }
 
@@ -261,7 +272,10 @@ mod tests {
     #[test]
     fn puts_a_chunked_answer_back_together() {
         let raw = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        assert_eq!(parse_response(raw).expect("response").body, "hello world");
+        assert_eq!(parse_response(raw.as_bytes()).expect("response").body, "hello world");
+        // "é" is two bytes, cut between two chunks.
+        let split = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nd\xc3\r\n2\r\n\xa9t\r\n0\r\n\r\n";
+        assert_eq!(parse_response(split).expect("split").body, "dét");
     }
 
     #[test]
