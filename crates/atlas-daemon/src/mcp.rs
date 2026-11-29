@@ -93,8 +93,13 @@ pub fn describe_agent_line(agent: &AgentRecord, is_session_open: bool) -> String
         .filter(|reason| !reason.is_empty())
         .map(|reason| format!(" ({reason})"))
         .unwrap_or_default();
+    let feature = agent
+        .feature
+        .as_ref()
+        .map(|feature| format!(" | feature {} (featureId {})", feature.title, feature.id))
+        .unwrap_or_default();
     format!(
-        "{} | {} | project {} | {}{reason} | session {} | {} | agentId {}",
+        "{} | {} | project {}{feature} | {}{reason} | session {} | {} | agentId {}",
         agent.ticket_ref,
         agent.title,
         agent.repo_name,
@@ -273,6 +278,20 @@ struct ProposeCatalogueChange {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateFeature {
+    title: String,
+    epic_ref: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAgentFeature {
+    agent_id: String,
+    feature_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Broadcast {
     text: String,
 }
@@ -346,6 +365,20 @@ async fn call_orchestrator_tool(service: &AgentService, store: &Store, tool: &st
             }
             let agent = service.launch(input).await?;
             Ok(format!("Launched. {}", describe_agent_line(&agent, true)))
+        }
+        "create_feature" => {
+            let input: CreateFeature = arguments(tool, input)?;
+            let feature = service.create_feature(&input.title, input.epic_ref.as_deref())?;
+            Ok(format!("Feature created. featureId {}", feature.id))
+        }
+        "set_agent_feature" => {
+            let input: SetAgentFeature = arguments(tool, input)?;
+            require_agent(store, &input.agent_id)?;
+            let feature_id = input.feature_id.as_deref().filter(|feature_id| !feature_id.is_empty());
+            Ok(format!(
+                "Feature changed. {}",
+                line(&service.set_feature(&input.agent_id, feature_id)?)
+            ))
         }
         "approve_step" => {
             let input: ApproveStep = arguments(tool, input)?;
@@ -566,7 +599,7 @@ mod tests {
 
     #[test]
     fn ships_every_tool_with_a_description_and_an_object_schema() {
-        for (tools, count) in [(&*AGENT_TOOLS, 7), (&*ORCHESTRATOR_TOOLS, 21)] {
+        for (tools, count) in [(&*AGENT_TOOLS, 7), (&*ORCHESTRATOR_TOOLS, 23)] {
             let tools = tools.as_array().expect("array");
             assert_eq!(tools.len(), count);
             for tool in tools {

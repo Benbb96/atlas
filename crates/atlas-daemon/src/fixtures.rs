@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::contract::{AgentStatus, RepoView, StepOutput, StepState};
+use crate::contract::{AgentStatus, FeatureView, RepoView, StepOutput, StepState};
 use crate::store::{AgentRecord, ExtraWorkspace, StepRecord};
 
 /// Compares a text handed to an agent or to the orchestrator with the one pinned under `name`:
@@ -130,6 +130,11 @@ pub(crate) fn review_agent() -> AgentRecord {
         stop_blocks: 0,
         owns_worktree: true,
         archived_at: None,
+        feature: Some(FeatureView {
+            id: "feature-1".to_owned(),
+            title: "Compte boutique".to_owned(),
+            epic_ref: Some("SHOP-10".to_owned()),
+        }),
         created_at: "2026-01-01T10:00:00.000Z".to_owned(),
         updated_at: "2026-01-01T11:30:00.000Z".to_owned(),
     }

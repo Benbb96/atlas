@@ -28,6 +28,7 @@ pub(crate) fn new_agent(ticket_ref: &str, steps: Vec<NewStep>) -> NewAgent {
         note: None,
         owns_worktree: true,
         mr_url: None,
+        feature_id: None,
         steps,
     }
 }
@@ -112,6 +113,30 @@ fn patches_only_the_given_fields_and_can_clear_one() {
         )
         .expect("clear");
     assert_eq!((cleared.status, cleared.status_reason), (AgentStatus::Waiting, None));
+}
+
+#[test]
+fn reads_each_agent_with_its_feature() {
+    let (store, _) = store();
+    let feature = store
+        .create_feature("Compte boutique", Some("SHOP-10"))
+        .expect("feature");
+    let grouped = store
+        .create_agent(&NewAgent {
+            feature_id: Some(feature.id.clone()),
+            ..new_agent("SHOP-1", workflow())
+        })
+        .expect("agent");
+    let alone = store.create_agent(&new_agent("SHOP-2", workflow())).expect("agent");
+    assert_eq!(grouped.feature.as_ref(), Some(&feature));
+    assert_eq!(alone.feature, None);
+    assert_eq!(store.get_feature(&feature.id).expect("read"), Some(feature.clone()));
+    assert_eq!(store.get_feature("feature-x").expect("read"), None);
+    let patch = AgentPatch {
+        feature_id: Some(None),
+        ..AgentPatch::default()
+    };
+    assert_eq!(store.update_agent(&grouped.id, patch).expect("patch").feature, None);
 }
 
 #[test]
@@ -463,6 +488,7 @@ fn gives_the_agents_of_the_single_workflow_their_own_steps() {
         Some("done so far")
     );
     assert_eq!((agent.base_branch.as_str(), agent.owns_worktree), ("main", true));
+    assert_eq!(agent.feature, None);
     let done = store.require_agent("a2").expect("done");
     assert_eq!((done.step_id.as_str(), done.steps[5].state), ("ship", StepState::Done));
     let groups: Vec<String> = store

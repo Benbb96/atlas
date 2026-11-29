@@ -9,8 +9,8 @@ use std::path::Path;
 use rusqlite::Row;
 
 use crate::contract::{
-    AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, MessageAction, MessageKind, MessageRole,
-    REPORT_FIELD, RepoView, SessionView, StepField, StepState, StepUsage,
+    AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, FeatureView, MessageAction, MessageKind,
+    MessageRole, REPORT_FIELD, RepoView, SessionView, StepField, StepState, StepUsage,
 };
 
 use super::{AgentRecord, ExtraWorkspace, StepRecord};
@@ -99,6 +99,14 @@ pub(super) fn to_agent(
         stop_blocks: row.get("stop_blocks")?,
         owns_worktree: row.get("owns_worktree")?,
         archived_at: row.get("archived_at")?,
+        feature: match row.get::<_, Option<String>>("feature_id")? {
+            None => None,
+            Some(id) => Some(FeatureView {
+                id,
+                title: row.get("feature_title")?,
+                epic_ref: row.get("feature_epic_ref")?,
+            }),
+        },
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -224,6 +232,7 @@ pub fn to_agent_view(agent: &AgentRecord) -> AgentView {
         mr_url: agent.mr_url.clone(),
         live_session_id: agent.live_session_id.clone(),
         report: latest_report(&agent.steps),
+        feature: agent.feature.clone(),
         created_at: agent.created_at.clone(),
         updated_at: agent.updated_at.clone(),
     }

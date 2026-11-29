@@ -229,6 +229,11 @@ export const contractSample = {
               "markdown": "# Rapport",
               "writtenAt": "2026-01-01T10:05:00.000Z"
             },
+            "feature": {
+              "id": "feature-1",
+              "title": "Compte boutique",
+              "epicRef": "SHOP-10"
+            },
             "createdAt": "2026-01-01T10:00:00.000Z",
             "updatedAt": "2026-01-01T11:30:00.000Z"
           }
@@ -455,6 +460,11 @@ export const contractSample = {
           "stepName": "Qualification",
           "markdown": "# Rapport",
           "writtenAt": "2026-01-01T10:05:00.000Z"
+        },
+        "feature": {
+          "id": "feature-1",
+          "title": "Compte boutique",
+          "epicRef": "SHOP-10"
         },
         "createdAt": "2026-01-01T10:00:00.000Z",
         "updatedAt": "2026-01-01T11:30:00.000Z"

@@ -32,8 +32,15 @@ CREATE TABLE IF NOT EXISTS agents (
   stop_blocks INTEGER NOT NULL DEFAULT 0,
   owns_worktree INTEGER NOT NULL DEFAULT 1,
   archived_at TEXT,
+  feature_id TEXT REFERENCES features(id),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS features (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  epic_ref TEXT,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -261,6 +268,7 @@ pub(super) fn migrate(db: &Connection) -> rusqlite::Result<()> {
     add_column(db, "agents", "base_branch", "TEXT NOT NULL DEFAULT 'main'")?;
     add_column(db, "agents", "owns_worktree", "INTEGER NOT NULL DEFAULT 1")?;
     add_column(db, "agents", "archived_at", "TEXT")?;
+    add_column(db, "agents", "feature_id", "TEXT REFERENCES features(id)")?;
     add_column(db, "messages", "kind", "TEXT NOT NULL DEFAULT 'text'")?;
     add_column(db, "messages", "card", "TEXT")?;
     add_column(db, "messages", "actions", "TEXT")?;

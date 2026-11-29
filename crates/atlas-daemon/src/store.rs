@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::clock::{Clock, iso};
 use crate::contract::{
-    AgentStatus, ChatMessage, MessageAction, MessageCard, MessageKind, MessageRole, RepoView, SessionView, StepOutput,
-    StepState, StepUsage,
+    AgentStatus, ChatMessage, FeatureView, MessageAction, MessageCard, MessageKind, MessageRole, RepoView, SessionView,
+    StepOutput, StepState, StepUsage,
 };
 use crate::error::{Error, Result};
 use crate::language::tr;
@@ -106,6 +106,7 @@ pub struct AgentRecord {
     pub owns_worktree: bool,
     /// ISO date the agent left the board, none while it is on it.
     pub archived_at: Option<String>,
+    pub feature: Option<FeatureView>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -151,6 +152,7 @@ pub struct AgentPatch {
     pub stop_blocks: Option<u32>,
     pub owns_worktree: Option<bool>,
     pub archived_at: Option<Option<String>>,
+    pub feature_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +217,7 @@ pub struct NewAgent {
     pub note: Option<String>,
     pub owns_worktree: bool,
     pub mr_url: Option<String>,
+    pub feature_id: Option<String>,
     /// The whole workflow; exactly one step is `current`.
     pub steps: Vec<NewStep>,
 }
@@ -237,9 +240,9 @@ pub struct RepoRecord {
     pub base_branch: Option<String>,
 }
 
-/// Agents with the name of their project, null when the repository is not a declared project.
-const SELECT_AGENTS: &str =
-    "SELECT agents.*, repos.name AS repo_name FROM agents LEFT JOIN repos ON repos.path = agents.repo_path";
+/// Agents with the name of their project, null when the repository is not a declared project, and their feature.
+const SELECT_AGENTS: &str = "SELECT agents.*, repos.name AS repo_name, features.title AS feature_title, features.epic_ref AS feature_epic_ref
+     FROM agents LEFT JOIN repos ON repos.path = agents.repo_path LEFT JOIN features ON features.id = agents.feature_id";
 
 const DEFAULT_MESSAGE_LIMIT: usize = 200;
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -386,8 +389,8 @@ impl Store {
             // The agent and its steps go together: an agent without steps is one nobody can move.
             let transaction = db.unchecked_transaction()?;
             db.execute(
-                "INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, base_branch, step_id, status, step_started_at, note, owns_worktree, mr_url, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO agents (id, ticket_ref, title, repo_path, worktree_path, branch, base_branch, step_id, status, step_started_at, note, owns_worktree, mr_url, feature_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     id,
                     input.ticket_ref,
@@ -401,6 +404,7 @@ impl Store {
                     input.note,
                     input.owns_worktree,
                     input.mr_url,
+                    input.feature_id,
                     stamp,
                     stamp
                 ],
@@ -409,6 +413,32 @@ impl Store {
             transaction.commit()?;
         }
         self.require_agent(&id)
+    }
+
+    pub fn create_feature(&self, title: &str, epic_ref: Option<&str>) -> Result<FeatureView> {
+        let feature = FeatureView {
+            id: new_id(),
+            title: title.to_owned(),
+            epic_ref: epic_ref.map(str::to_owned),
+        };
+        self.db().execute(
+            "INSERT INTO features (id, title, epic_ref, created_at) VALUES (?, ?, ?, ?)",
+            params![feature.id, feature.title, feature.epic_ref, self.stamp()],
+        )?;
+        Ok(feature)
+    }
+
+    pub fn get_feature(&self, id: &str) -> Result<Option<FeatureView>> {
+        Ok(self
+            .db()
+            .query_row("SELECT id, title, epic_ref FROM features WHERE id = ?", [id], |row| {
+                Ok(FeatureView {
+                    id: row.get("id")?,
+                    title: row.get("title")?,
+                    epic_ref: row.get("epic_ref")?,
+                })
+            })
+            .optional()?)
     }
 
     pub fn add_workspace(&self, agent_id: &str, workspace: &ExtraWorkspace) -> Result<()> {
@@ -515,6 +545,9 @@ impl Store {
         }
         if let Some(value) = patch.archived_at {
             set("archived_at = ?", text(value));
+        }
+        if let Some(value) = patch.feature_id {
+            set("feature_id = ?", text(value));
         }
         set("updated_at = ?", Value::Text(self.stamp()));
         values.push(Value::Text(id.to_owned()));

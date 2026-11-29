@@ -46,6 +46,9 @@ impl AgentService {
 
     pub async fn launch(&self, input: CreateAgentInput) -> Result<AgentRecord> {
         let repo = self.projects().resolve_for_launch(&input)?;
+        if let Some(feature_id) = &input.feature_id {
+            self.require_feature(feature_id)?;
+        }
         let brick_ids = input
             .steps
             .clone()
@@ -124,6 +127,7 @@ impl AgentService {
             note: input.note,
             owns_worktree: workspace.is_created,
             mr_url: input.mr_url,
+            feature_id: input.feature_id,
             steps,
         });
         let agent = match created {

@@ -2408,3 +2408,63 @@ fn reads_a_field_as_text_whatever_the_agent_handed() {
     assert_eq!(field_text(fields.get("d")), "none");
     assert_eq!(field_text(None), "");
 }
+
+mod grouping_agents_into_features {
+    use super::*;
+
+    #[tokio::test]
+    async fn launches_an_agent_into_a_feature_and_shows_it_on_the_board() {
+        let env = Env::new();
+        let feature = env
+            .service
+            .create_feature("  Relances clients ", Some(" PROJ-200 "))
+            .expect("feature");
+        assert_eq!(
+            (feature.title.as_str(), feature.epic_ref.as_deref()),
+            ("Relances clients", Some("PROJ-200"))
+        );
+        let agent = env
+            .launch(CreateAgentInput {
+                feature_id: Some(feature.id.clone()),
+                ..env.launch_input()
+            })
+            .await;
+        assert_eq!(agent.feature, Some(feature.clone()));
+        assert_eq!(env.service.views().expect("views")[0].feature, Some(feature));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_launch_into_an_unknown_feature_before_making_its_folder() {
+        let env = Env::new();
+        let refused = refusal(
+            env.service
+                .launch(CreateAgentInput {
+                    feature_id: Some("feature-x".to_owned()),
+                    ..env.launch_input()
+                })
+                .await,
+        );
+        assert!(refused.contains("feature-x"), "{refused}");
+        assert!(env.store.list_agents(true).expect("agents").is_empty());
+        assert_eq!(env.terminals.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn moves_an_agent_between_features_and_out_of_them() {
+        let env = Env::new();
+        let agent = env.launch_default().await;
+        let mut events = env.service.subscribe();
+        let feature = env.service.create_feature("Relances", None).expect("feature");
+        let moved = env.service.set_feature(&agent.id, Some(&feature.id)).expect("join");
+        assert_eq!(
+            moved.feature.as_ref().map(|feature| feature.id.as_str()),
+            Some(feature.id.as_str())
+        );
+        assert!(matches!(events.try_recv(), Ok(Event::Agent(sent)) if sent.feature == moved.feature));
+        assert_eq!(env.service.set_feature(&agent.id, None).expect("leave").feature, None);
+        assert!(refusal(env.service.set_feature(&agent.id, Some("feature-x"))).contains("feature-x"));
+        assert!(refusal(env.service.create_feature(" ", None)).contains("title"));
+        env.service.archive(&agent.id).expect("archive");
+        assert!(refusal(env.service.set_feature(&agent.id, Some(&feature.id))).contains(&agent.ticket_ref));
+    }
+}

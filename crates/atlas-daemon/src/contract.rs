@@ -141,6 +141,17 @@ pub struct AgentReport {
     pub written_at: String,
 }
 
+/// A piece of work several agents deliver together, such as an epic: the board draws it as a frame.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureView {
+    pub id: String,
+    pub title: String,
+    /// Reference of the epic in the tracker, when there is one.
+    pub epic_ref: Option<String>,
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +181,8 @@ pub struct AgentView {
     pub live_session_id: Option<String>,
     /// Latest rendering written for the master, shown without reopening the session.
     pub report: Option<AgentReport>,
+    /// The feature the orchestrator put the agent in, none for a work on its own.
+    pub feature: Option<FeatureView>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -634,6 +647,9 @@ pub struct CreateAgentInput {
     /// Merge request the work is about, for a review of an existing MR.
     #[serde(default)]
     pub mr_url: Option<String>,
+    /// Feature the agent joins, created beforehand.
+    #[serde(default)]
+    pub feature_id: Option<String>,
 }
 
 fn is_url(value: &str) -> bool {
@@ -663,6 +679,7 @@ impl CreateAgentInput {
         self.branch_type = trimmed(self.branch_type);
         self.branch_name = trimmed(self.branch_name);
         self.task_model = trimmed(self.task_model);
+        self.feature_id = trimmed(self.feature_id);
         self.ticket_ref = self.ticket_ref.trim().to_owned();
         non_empty("ticketRef", &Some(self.ticket_ref.clone()));
         non_empty("title", &self.title);
@@ -673,6 +690,7 @@ impl CreateAgentInput {
         non_empty("worktreePath", &self.worktree_path);
         non_empty("branchName", &self.branch_name);
         non_empty("taskModel", &self.task_model);
+        non_empty("featureId", &self.feature_id);
         if let Some(steps) = &self.steps {
             if steps.is_empty() {
                 issues.push(Issue::new("steps", &tr!("au moins une brique", "at least one brick")));
@@ -1016,6 +1034,7 @@ mod tests {
             declare::<StepField>(&config),
             declare::<AgentStepView>(&config),
             declare::<AgentReport>(&config),
+            declare::<FeatureView>(&config),
             declare::<AgentView>(&config),
             declare::<SessionView>(&config),
             declare::<MessageKind>(&config),

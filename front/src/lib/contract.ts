@@ -61,6 +61,15 @@ export type AgentReport = {
  */
 stepName: string, markdown: string, writtenAt: string, };
 
+/**
+ * A piece of work several agents deliver together, such as an epic: the board draws it as a frame.
+ */
+export type FeatureView = { id: string, title: string, 
+/**
+ * Reference of the epic in the tracker, when there is one.
+ */
+epicRef: string | null, };
+
 export type AgentView = { id: string, ticketRef: string, title: string, 
 /**
  * Name of the project the agent works in: the declared one, else the repository folder.
@@ -93,7 +102,11 @@ liveSessionId: string | null,
 /**
  * Latest rendering written for the master, shown without reopening the session.
  */
-report: AgentReport | null, createdAt: string, updatedAt: string, };
+report: AgentReport | null, 
+/**
+ * The feature the orchestrator put the agent in, none for a work on its own.
+ */
+feature: FeatureView | null, createdAt: string, updatedAt: string, };
 
 export type SessionView = { id: string, agentId: string, 
 /**

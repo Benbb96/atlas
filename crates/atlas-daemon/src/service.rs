@@ -39,6 +39,7 @@ use crate::terminal::{TerminalLauncher, TerminalProcess, Utf8Chunks};
 use crate::workflow::require_brick;
 
 mod approvals;
+mod features;
 mod hooks;
 mod installs;
 mod language;
