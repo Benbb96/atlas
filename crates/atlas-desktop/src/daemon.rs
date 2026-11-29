@@ -89,9 +89,8 @@ pub fn spawn_detached(binary: &Path, home: &Path) -> io::Result<Child> {
 #[cfg(unix)]
 fn login_shell_path() -> Option<String> {
     let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty())?;
-    let script = format!("printf '%s' \"{PATH_MARKER}$PATH{PATH_MARKER}\"");
     let mut child = Command::new(shell)
-        .args(["-i", "-l", "-c", &script])
+        .args(["-i", "-l", "-c", &print_path_script()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -109,6 +108,12 @@ fn login_shell_path() -> Option<String> {
     let mut output = String::new();
     io::Read::read_to_string(&mut child.stdout.take()?, &mut output).ok()?;
     path_between_markers(&output)
+}
+
+/// Braces end the variable's name: `$PATH__ATLAS_PATH__` would be read as one, unset, variable.
+#[cfg(unix)]
+fn print_path_script() -> String {
+    format!("printf '%s' \"{PATH_MARKER}${{PATH}}{PATH_MARKER}\"")
 }
 
 #[cfg(unix)]
@@ -263,6 +268,17 @@ mod tests {
         assert_eq!(path_between_markers(&output).as_deref(), Some("/a:/b"));
         assert_eq!(path_between_markers("no marker"), None);
         assert_eq!(path_between_markers(&format!("{PATH_MARKER}{PATH_MARKER}")), None);
+    }
+
+    #[test]
+    fn the_shell_prints_its_path_between_the_markers() {
+        let output = Command::new("/bin/sh")
+            .args(["-c", &print_path_script()])
+            .env("PATH", "/a:/b")
+            .output()
+            .expect("sh");
+        let output = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(path_between_markers(&output).as_deref(), Some("/a:/b"));
     }
 
     #[test]
