@@ -136,19 +136,26 @@ impl AgentService {
                 return Err(error);
             }
         };
-        self.post_card(
+        // The agent exists from here on: what fails now is logged, and its session opens anyway,
+        // since an agent shown at work without one would never move.
+        let announced = self.post_card(
             MessageKind::Launch,
             &agent,
             input.reason.as_deref().unwrap_or(&tr!(
                 "Lancé avec le parcours par défaut.",
                 "Launched with the default workflow."
             )),
-        )?;
-        self.start_setup(
-            &agent.id,
-            self.projects().find_by_path(&repo.path)?.as_ref(),
-            &workspace,
-        )?;
+        );
+        let installing = self
+            .projects()
+            .find_by_path(&repo.path)
+            .and_then(|project| self.start_setup(&agent.id, project.as_ref(), &workspace));
+        for error in [announced.err(), installing.err()].into_iter().flatten() {
+            tracing::error!(
+                "{}",
+                tr!("lancement de {} : {error}", "launch of {}: {error}", agent.ticket_ref)
+            );
+        }
         // A session that cannot open leaves the agent blocked, with the reason and a way to resume:
         // its folder and its workflow are ready, only Claude Code is missing.
         self.open_step_session_safely(&agent.id)?;
