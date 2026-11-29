@@ -557,6 +557,55 @@ mod daemon_lifecycle {
     }
 
     #[tokio::test]
+    async fn ignores_the_hooks_and_tools_of_a_session_atlas_closed() {
+        let factory = factory();
+        let agent = factory.launched().await;
+        let live = agent.live_session_id.clone().expect("session");
+        let send = |path: String, session: &str, body: Value| {
+            let request = axum::http::Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(HOST, HOST_HEADER)
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .header("x-atlas-agent", agent.id.clone())
+                .header("x-atlas-session", session.to_owned());
+            let router = factory.router.clone();
+            async move {
+                let response = router
+                    .oneshot(request.body(Body::from(body.to_string())).expect("request"))
+                    .await
+                    .expect("response");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("body");
+                serde_json::from_slice::<Value>(&bytes).expect("json")
+            }
+        };
+        assert_eq!(
+            send("/hooks/stop".to_owned(), "closed", json!({})).await,
+            json!({ "output": null })
+        );
+        assert!(!send("/hooks/stop".to_owned(), &live, json!({})).await["output"].is_null());
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "next_step", "arguments": {} } });
+        let stale = send(
+            format!("/mcp/agent/{}?session=closed", agent.id),
+            "closed",
+            call.clone(),
+        )
+        .await;
+        assert_eq!(stale["result"]["isError"], true);
+        assert!(
+            stale["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text")
+                .starts_with("Atlas closed this session")
+        );
+        let current = send(format!("/mcp/agent/{}?session={live}", agent.id), &live, call).await;
+        assert_ne!(current["result"]["isError"], true);
+    }
+
+    #[tokio::test]
     async fn lets_an_agent_reach_its_own_routes_and_nothing_else() {
         let factory = factory();
         let agent = factory.launched().await;

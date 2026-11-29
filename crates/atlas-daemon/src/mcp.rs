@@ -37,8 +37,13 @@ static ORCHESTRATOR_TOOLS: LazyLock<Value> =
 
 #[derive(Clone)]
 pub enum McpServer {
-    /// The workflow tools of one agent, bound to it by the URL.
-    Agent { service: AgentService, agent_id: String },
+    /// The workflow tools of one agent, bound to it by the URL, as one of its sessions calls them.
+    Agent {
+        service: AgentService,
+        agent_id: String,
+        /// The session that calls, when it says: one Atlas closed is not the agent any more.
+        session_id: Option<String>,
+    },
     /// Everything the orchestrator may do to the factory.
     Orchestrator { service: AgentService, store: Store },
 }
@@ -464,7 +469,21 @@ impl McpServer {
 
     async fn call_tool(&self, tool: &str, input: Value) -> Result<String> {
         match self {
-            Self::Agent { service, agent_id } => call_agent_tool(service, agent_id, tool, input).await,
+            Self::Agent {
+                service,
+                agent_id,
+                session_id,
+            } => {
+                // A session closing while the next one starts would otherwise take its step too.
+                if let Some(session_id) = session_id
+                    && !service.is_live_session(agent_id, session_id)?
+                {
+                    return Err(Error::refusal(
+                        "Atlas closed this session and the work goes on in another one: stop here and do nothing more.",
+                    ));
+                }
+                call_agent_tool(service, agent_id, tool, input).await
+            }
             Self::Orchestrator { service, store } => call_orchestrator_tool(service, store, tool, input).await,
         }
     }
@@ -583,6 +602,7 @@ mod tests {
         let for_agent = McpServer::Agent {
             service: env.service.clone(),
             agent_id: agent.id,
+            session_id: None,
         };
         let for_orchestrator = McpServer::Orchestrator {
             service: env.service.clone(),

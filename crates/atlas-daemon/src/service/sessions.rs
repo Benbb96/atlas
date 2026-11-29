@@ -109,14 +109,15 @@ impl AgentService {
     }
 
     /// The MCP config and hook settings of the agent's sessions, written under `~/.atlas/agents/<id>`.
-    fn write_session_files(&self, agent: &AgentRecord) -> Result<(String, String)> {
+    /// The session in the address lets Atlas tell its calls from those of the next session.
+    fn write_session_files(&self, agent: &AgentRecord, session_id: &str) -> Result<(String, String)> {
         let dir = self.agent_dir(&agent.id)?;
         let mcp_config = dir.join("mcp.json");
         let settings = dir.join("settings.json");
         let deps = &self.0.deps;
         write_atlas_mcp_config(
             &mcp_config,
-            &format!("{}/mcp/agent/{}", deps.daemon_url, agent.id),
+            &format!("{}/mcp/agent/{}?session={session_id}", deps.daemon_url, agent.id),
             &agent_token(&deps.token, &agent.id),
         )?;
         write_agent_settings(&settings, &deps.hook_executable)?;
@@ -143,7 +144,7 @@ impl AgentService {
         }
         let deps = &self.0.deps;
         let session_id = resume_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-        let (mcp_config, settings) = self.write_session_files(agent)?;
+        let (mcp_config, settings) = self.write_session_files(agent, &session_id)?;
         let mut args: Vec<String> = match &resume_id {
             Some(resume_id) => vec!["--resume".to_owned(), resume_id.clone()],
             None => vec!["--session-id".to_owned(), session_id.clone()],
@@ -422,6 +423,12 @@ impl AgentService {
             live.process.resize(size);
             live.state().mirror.resize(size);
         }
+    }
+
+    /// Whether `session_id` is the session the agent works in now, not one Atlas closed.
+    pub fn is_live_session(&self, agent_id: &str, session_id: &str) -> Result<bool> {
+        let agent = self.store().require_agent(agent_id)?;
+        Ok(agent.live_session_id.as_deref() == Some(session_id) && self.has_live_session(agent_id))
     }
 
     pub fn has_live_session(&self, agent_id: &str) -> bool {

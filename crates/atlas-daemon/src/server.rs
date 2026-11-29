@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
     ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, HOST, ORIGIN, VARY,
@@ -454,6 +454,16 @@ async fn run_hook(
     if !is_known || !crate::claude::HOOK_EVENTS.contains(&event.as_str()) {
         return error_response(StatusCode::BAD_REQUEST, &tr!("hook invalide", "invalid hook"));
     }
+    // A session Atlas closed, still ending its turn while the next one starts, speaks for nobody.
+    let session_id = headers
+        .get("x-atlas-session")
+        .and_then(|value| value.to_str().ok())
+        .filter(|session_id| !session_id.is_empty());
+    if let Some(session_id) = session_id
+        && !matches!(state.service.is_live_session(agent_id, session_id), Ok(true))
+    {
+        return axum::Json(json!({ "output": null })).into_response();
+    }
     let payload: Value = serde_json::from_slice(&body)
         .ok()
         .filter(Value::is_object)
@@ -477,7 +487,17 @@ async fn serve_mcp(server: McpServer, body: &Bytes) -> Response {
     }
 }
 
-async fn agent_mcp(State(state): State<AppState>, Path(agent_id): Path<String>, body: Bytes) -> Response {
+#[derive(Deserialize)]
+struct AgentMcpQuery {
+    session: Option<String>,
+}
+
+async fn agent_mcp(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    Query(query): Query<AgentMcpQuery>,
+    body: Bytes,
+) -> Response {
     match state.store.get_agent(&agent_id) {
         Ok(None) => unknown_agent(),
         Ok(Some(_)) => {
@@ -485,6 +505,7 @@ async fn agent_mcp(State(state): State<AppState>, Path(agent_id): Path<String>, 
                 McpServer::Agent {
                     service: state.service.clone(),
                     agent_id,
+                    session_id: query.session,
                 },
                 &body,
             )

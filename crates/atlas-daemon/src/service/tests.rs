@@ -297,7 +297,11 @@ mod launching_an_agent {
         let mcp = read_json(Path::new(session.arg("--mcp-config").expect("mcp config")));
         assert_eq!(
             mcp["mcpServers"]["atlas"]["url"],
-            format!("{DAEMON_URL}/mcp/agent/{}", agent.id)
+            format!(
+                "{DAEMON_URL}/mcp/agent/{}?session={}",
+                agent.id,
+                agent.live_session_id.as_deref().expect("session")
+            )
         );
         assert_eq!(
             mcp["mcpServers"]["atlas"]["headers"]["Authorization"],
