@@ -11,12 +11,21 @@ use std::process::Command;
 
 /// Runs `git -C <repo_path> <args>` and returns its trimmed standard output.
 fn git(repo_path: &str, args: &[&str]) -> Result<String, WorkspaceError> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(repo_path)
         .args(args)
         // Nobody sits at this terminal: a remote asking for a password fails instead of waiting for ever.
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Started from a process without a visible console, git would flash a window of its own.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
         .output()
         .map_err(|error| WorkspaceError::Git(format!("git introuvable : {error}")))?;
     if !output.status.success() {
