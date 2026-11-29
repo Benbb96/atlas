@@ -176,15 +176,7 @@ pub fn check_change(
                     "the brick {id} is part of defaultSteps in config.yml: remove it first"
                 );
             }
-            let bricks: Vec<Brick> = catalogue
-                .values()
-                .cloned()
-                .map(|mut brick| {
-                    brick.is_disabled |= &brick.id == id;
-                    brick
-                })
-                .collect();
-            require_sound_catalogue(home, &bricks, is_applying)
+            require_sound_catalogue(home, &with_disabled(catalogue, id, true), is_applying)
         }
         CatalogueChange::Enable { id } => {
             if !require_known(catalogue, id)?.is_disabled {
@@ -193,9 +185,24 @@ pub fn check_change(
                     "the brick {id} is already in service"
                 );
             }
-            Ok(())
+            // A brick back in service may cite one disabled meanwhile: the daemon would no longer start.
+            require_sound_catalogue(home, &with_disabled(catalogue, id, false), is_applying)
         }
     }
+}
+
+/// The bricks of `catalogue`, with `id` put out of service or back into it.
+fn with_disabled(catalogue: &Catalogue, id: &str, is_disabled: bool) -> Vec<Brick> {
+    catalogue
+        .values()
+        .cloned()
+        .map(|mut brick| {
+            if brick.id == id {
+                brick.is_disabled = is_disabled;
+            }
+            brick
+        })
+        .collect()
 }
 
 fn write_file(path: &Path, content: &str) -> Result<()> {
@@ -390,6 +397,14 @@ mod tests {
         home.apply(&enable).expect("enable");
         assert!(!home.live.current()["rapport"].is_disabled);
         assert_eq!(refusal(home.check(&enable)), "la brique rapport est déjà en service");
+
+        home.apply(&disable("ship")).expect("disable ship");
+        home.apply(&disable("review")).expect("disable review");
+        home.apply(&disable("correction")).expect("disable correction");
+        let enable_review = CatalogueChange::Enable {
+            id: "review".to_owned(),
+        };
+        assert!(refusal(home.check(&enable_review)).contains("fixedBy cite une brique désactivée (correction)"));
     }
 
     #[test]
