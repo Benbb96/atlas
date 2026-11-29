@@ -218,8 +218,13 @@
   --card-tone: var(--status-done);
   --card-tint: 4%;
   --card-dots: radial-gradient(circle, var(--card-tone) 0.9px, transparent 1.3px) 4px 4px / 8px 8px;
+  --card-surface: color-mix(in srgb, var(--card-tone) var(--card-tint), var(--card));
   position: relative;
-  background-color: color-mix(in srgb, var(--card-tone) var(--card-tint), var(--card));
+  background-color: var(--card-surface);
+}
+/* A chip drawn with a border only would let the dots run through it: it wears the card's own surface. */
+.atlas-card [data-report] {
+  background-color: var(--card-surface);
 }
 .atlas-card[data-status='working'] {
   --card-tone: var(--status-working);
