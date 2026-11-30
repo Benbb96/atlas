@@ -17,6 +17,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use atlas_i18n::{Language, tr};
+use atlas_link::CHANNEL;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -173,7 +174,7 @@ struct TrayLabels {
 }
 
 fn open_label() -> String {
-    tr!("Ouvrir Atlas", "Open Atlas")
+    tr!("Ouvrir {}", "Open {}", CHANNEL.app_name())
 }
 
 fn quit_shell_label() -> String {
@@ -184,7 +185,7 @@ fn quit_shell_label() -> String {
 }
 
 fn stop_daemon_label() -> String {
-    tr!("Arrêter Atlas et ses agents", "Stop Atlas and its agents")
+    tr!("Arrêter {} et ses agents", "Stop {} and its agents", CHANNEL.app_name())
 }
 
 /// Called by the page with the language the factory speaks, at start and each time the master
@@ -209,7 +210,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         &[&open, &PredefinedMenuItem::separator(app)?, &quit_shell, &stop_daemon],
     )?;
     let mut tray = TrayIconBuilder::with_id("atlas")
-        .tooltip("Atlas")
+        .tooltip(CHANNEL.app_name())
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_OPEN => show_factory(app),
@@ -254,7 +255,7 @@ fn main() {
         ])
         .setup(|app| {
             let window = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
-                .title("Atlas")
+                .title(CHANNEL.app_name())
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(960.0, 600.0)
                 // A link of the page (a merge request, a link in a report) opens in the browser of
@@ -311,4 +312,63 @@ fn main() {
             show_factory(_app);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use atlas_link::Channel;
+    use serde_json::{Value, json};
+
+    const STABLE_CONFIG: &str = include_str!("../tauri.conf.json");
+    const BETA_OVERLAY: &str = include_str!("../tauri.beta.conf.json");
+    const SIDECAR_SCRIPT: &str = include_str!("../../../front/scripts/prepare-sidecar.mjs");
+
+    fn parsed(source: &str) -> Value {
+        serde_json::from_str(source).expect("json")
+    }
+
+    #[test]
+    fn the_beta_overlay_names_an_application_of_its_own() {
+        let (stable, beta) = (parsed(STABLE_CONFIG), parsed(BETA_OVERLAY));
+        assert_eq!(stable["productName"], Channel::Stable.app_name());
+        assert_eq!(beta["productName"], Channel::Beta.app_name());
+        assert_eq!(stable["identifier"], "com.bonneton-dev.cairn-foundry.atlas");
+        assert_eq!(beta["identifier"], "com.bonneton-dev.cairn-foundry.atlas.beta");
+        // Without `mainBinaryName` the bundle takes the name of the cargo package, as the stable one does.
+        assert_eq!(stable.get("mainBinaryName"), None);
+        assert_eq!(beta["mainBinaryName"], "atlas-beta");
+        assert_ne!(beta["mainBinaryName"], env!("CARGO_PKG_NAME"));
+    }
+
+    #[test]
+    fn each_channel_bundles_the_daemon_its_shell_looks_for() {
+        for (config, channel) in [(STABLE_CONFIG, Channel::Stable), (BETA_OVERLAY, Channel::Beta)] {
+            let stem = channel.daemon_binary_stem();
+            assert_eq!(
+                parsed(config)["bundle"]["externalBin"],
+                json!([format!("binaries/{stem}")])
+            );
+            assert!(SIDECAR_SCRIPT.contains(&format!("'{stem}'")), "{stem}");
+        }
+    }
+
+    #[test]
+    fn the_beta_has_every_icon_of_the_stable_one_and_none_of_its_files() {
+        let (stable, beta) = (parsed(STABLE_CONFIG), parsed(BETA_OVERLAY));
+        let stable = stable["bundle"]["icon"].as_array().expect("icons");
+        let beta = beta["bundle"]["icon"].as_array().expect("icons");
+        assert_eq!(beta.len(), stable.len());
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (stable, beta) in stable.iter().zip(beta) {
+            let (stable, beta) = (stable.as_str().expect("path"), beta.as_str().expect("path"));
+            assert_eq!(beta, stable.replacen("icons/", "icons-beta/", 1));
+            assert_ne!(
+                std::fs::read(folder.join(beta)).expect("beta icon"),
+                std::fs::read(folder.join(stable)).expect("stable icon"),
+                "{beta}"
+            );
+        }
+    }
 }

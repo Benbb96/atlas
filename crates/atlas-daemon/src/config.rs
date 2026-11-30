@@ -10,9 +10,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::contract::{Issue, RepoInput};
+use atlas_link::Channel;
 
 const DEFAULT_CONFIG_YAML_FR: &str = r#"# Configuration d'Atlas
-port: 4317
+port: {port}
 # Modèle de l'orchestrateur (claude -p)
 orchestratorModel: sonnet
 # Commande qui lance Claude Code
@@ -25,14 +26,14 @@ repos: []
 #    path: /chemin/vers/le/depot
 #    setup: pnpm install --frozen-lockfile   # lancée dans chaque worktree neuf
 supervisorIntervalSeconds: 30
-# Parcours d'un agent lancé sans parcours précis (briques de ~/.atlas/bricks)
+# Parcours d'un agent lancé sans parcours précis (briques de {home}/bricks)
 defaultSteps: [qualification, plan, implementation, tests, review, correction, ship]
 # Nom d'une branche neuve
 branchPattern: "{type}/{ticket}/{name}"
 "#;
 
 const DEFAULT_CONFIG_YAML_EN: &str = r#"# Configuration of Atlas
-port: 4317
+port: {port}
 # Model of the orchestrator (claude -p)
 orchestratorModel: sonnet
 # Command that starts Claude Code
@@ -45,18 +46,22 @@ repos: []
 #    path: /path/to/the/repository
 #    setup: pnpm install --frozen-lockfile   # run in each new worktree
 supervisorIntervalSeconds: 30
-# Workflow of an agent launched without a precise one (bricks of ~/.atlas/bricks)
+# Workflow of an agent launched without a precise one (bricks of {home}/bricks)
 defaultSteps: [qualification, plan, implementation, tests, review, correction, ship]
 # Name of a new branch
 branchPattern: "{type}/{ticket}/{name}"
 "#;
 
-/// Written to `~/.atlas/config.yml` on first run, commented in the language in service.
-fn default_config_yaml() -> &'static str {
-    match language::current() {
+/// Written to `config.yml` on first run, with the folder and the port of the channel and commented in `language`.
+fn default_config_yaml(channel: Channel, language: Language) -> String {
+    let template = match language {
         Language::Fr => DEFAULT_CONFIG_YAML_FR,
         Language::En => DEFAULT_CONFIG_YAML_EN,
-    }
+    };
+    // Not `format!`: the template has braces of its own, in the branch pattern.
+    template
+        .replace("{home}", &channel.home_path())
+        .replace("{port}", &channel.default_port().to_string())
 }
 
 /// The longest delay a setting may ask for: thirty days.
@@ -266,7 +271,8 @@ pub fn load_config(home: &Path) -> Result<AtlasConfig, ConfigError> {
     std::fs::create_dir_all(home).map_err(|error| unreadable(home, error))?;
     let path: PathBuf = atlas_link::config_path(home);
     if !path.exists() {
-        std::fs::write(&path, default_config_yaml()).map_err(|error| unreadable(&path, error))?;
+        std::fs::write(&path, default_config_yaml(atlas_link::CHANNEL, language::current()))
+            .map_err(|error| unreadable(&path, error))?;
     }
     let source = std::fs::read_to_string(&path).map_err(|error| unreadable(&path, error))?;
     parse_config(&source, &path.to_string_lossy())
@@ -284,8 +290,30 @@ mod tests {
         assert_eq!((config.port, config.approval_timeout_seconds), (4317, 180));
         assert_eq!(
             std::fs::read_to_string(home.path().join("config.yml")).expect("file"),
-            default_config_yaml()
+            default_config_yaml(Channel::Stable, language::current())
         );
+    }
+
+    #[test]
+    fn the_default_file_of_each_channel_names_its_own_port_and_folder_in_both_languages() {
+        for (channel, port, bricks) in [
+            (Channel::Stable, 4317, "~/.atlas/bricks"),
+            (Channel::Beta, 4417, "~/.atlas-beta/bricks"),
+        ] {
+            for language in [Language::Fr, Language::En] {
+                let source = default_config_yaml(channel, language);
+                let config = parse_config(&source, "config.yml").expect("config");
+                assert_eq!(
+                    config,
+                    AtlasConfig {
+                        port,
+                        ..AtlasConfig::default()
+                    }
+                );
+                assert!(source.contains(bricks), "{source}");
+                assert!(source.contains("branchPattern: \"{type}/{ticket}/{name}\""), "{source}");
+            }
+        }
     }
 
     #[test]
