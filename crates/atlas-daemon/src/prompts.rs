@@ -41,7 +41,7 @@ fn other_workspace_line(workspace: &ExtraWorkspace) -> String {
 
 /// First prompt of a fresh session: it only sends the agent to `next_step`.
 pub fn launch_prompt(agent: &AgentRecord) -> String {
-    // One line, no double quote: the prompt is a command-line argument, also on Windows.
+    // One line, and no double quote on Windows: the prompt is a command-line argument.
     format!(
         "You are an Atlas agent in charge of {} ({}). Now call the next_step tool of the atlas MCP server and follow its instructions.",
         to_command_line_text(&agent.ticket_ref),
@@ -300,10 +300,66 @@ mod tests {
     use super::*;
     use crate::catalogue::tests::shipped_catalogue;
     use crate::fixtures::{assert_fixture, detached_agent, review_agent, sample_repos, step};
+    use crate::text::COMMAND_LINE_TEXT_CHARS;
+
+    /// Windows rewrites a double quote on a command line: a pinned command-line prompt holds none.
+    fn same_on_every_system(agent: AgentRecord) -> AgentRecord {
+        AgentRecord {
+            title: agent.title.replace('"', "'"),
+            ..agent
+        }
+    }
 
     #[test]
-    fn sends_a_fresh_session_to_next_step_on_one_line_without_double_quotes() {
-        assert_fixture(&launch_prompt(&review_agent()), "launch-prompt.txt");
+    fn sends_a_fresh_session_to_next_step_on_one_line() {
+        assert_fixture(
+            &launch_prompt(&same_on_every_system(review_agent())),
+            "launch-prompt.txt",
+        );
+    }
+
+    #[test]
+    fn keeps_the_quotes_and_percent_signs_of_a_title_where_the_command_line_takes_them() {
+        let agent = AgentRecord {
+            title: "Le \"compte\" à 50%".to_owned(),
+            ..review_agent()
+        };
+        let expected = if cfg!(windows) {
+            "(Le 'compte' à 50 percent)"
+        } else {
+            "(Le \"compte\" à 50%)"
+        };
+        let prompt = launch_prompt(&agent);
+        assert!(prompt.contains(expected), "{prompt}");
+    }
+
+    #[test]
+    fn fits_the_ticket_the_title_and_the_need_of_a_command_on_one_bounded_line() {
+        let mut agent = AgentRecord {
+            ticket_ref: "SHOP\u{1b}-12\n\"é\" 5%".to_owned(),
+            title: "t".repeat(400),
+            ..review_agent()
+        };
+        let need = format!("Un \"été\"\u{7}\tà 5% {}", "n".repeat(400));
+        agent.steps[0].output = Some([("need".to_owned(), need)].into_iter().collect());
+        let catalogue = shipped_catalogue();
+        let prompt = command_prompt(
+            &agent,
+            &agent.steps[5],
+            &catalogue["review"],
+            "/x {ticket}|{title}|{need}|",
+        );
+        let fields: Vec<&str> = prompt.trim_start_matches("/x ").split('|').collect();
+        let (ticket, need) = if cfg!(windows) {
+            ("SHOP-12 'é' 5 percent", "Un 'été' à 5 percent n")
+        } else {
+            ("SHOP-12 \"é\" 5%", "Un \"été\" à 5% n")
+        };
+        assert_eq!(fields[0], ticket);
+        assert_eq!(fields[1], "t".repeat(COMMAND_LINE_TEXT_CHARS));
+        assert!(fields[2].starts_with(need), "{prompt}");
+        assert_eq!(fields[2].chars().count(), COMMAND_LINE_TEXT_CHARS);
+        assert!(!prompt.chars().any(char::is_control), "{prompt}");
     }
 
     #[test]
@@ -337,7 +393,7 @@ mod tests {
 
     #[test]
     fn starts_a_first_pass_without_a_branch_from_the_head_commit() {
-        let (agent, catalogue) = (detached_agent(), shipped_catalogue());
+        let (agent, catalogue) = (same_on_every_system(detached_agent()), shipped_catalogue());
         let review = &catalogue["review"];
         let first_pass = step("p1", "review", "Review", StepState::Current, "opus");
         let command = review.command.as_deref().expect("command");
