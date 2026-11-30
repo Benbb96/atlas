@@ -29,6 +29,15 @@ interface OrchestratorPanelProps {
   onOpenAgent: (agentId: string) => void;
 }
 
+// `select-none` is not enough for WebKit: a drag started outside a text still selects every text it crosses.
+// The start of the selection is prevented, not the press: a prevented press also stops the overlay scrollbar of
+// macOS from dragging, and nothing in the layout tells where that one is.
+function keepDragFromSelecting(event: Event): void {
+  const target = event.target as Node;
+  const element = target instanceof Element ? target : target.parentElement;
+  if (element?.closest('.select-text') == null) event.preventDefault();
+}
+
 export function OrchestratorPanel({ messages, agents, projects, isBusy, queuedMessageIds, now, onOpenAgent }: OrchestratorPanelProps): ReactElement {
   const text = useMessages();
   const threadRef = useRef<HTMLDivElement>(null);
@@ -50,6 +59,13 @@ export function OrchestratorPanel({ messages, agents, projects, isBusy, queuedMe
     const thread = threadRef.current;
     if (thread) thread.scrollTop = thread.scrollHeight;
   }, [messages.length, isBusy]);
+
+  // Listened to by hand: React has no `onSelectStart`.
+  useEffect(() => {
+    const thread = threadRef.current;
+    thread?.addEventListener('selectstart', keepDragFromSelecting);
+    return () => thread?.removeEventListener('selectstart', keepDragFromSelecting);
+  }, []);
 
   const startNewConversation = async (): Promise<void> => {
     setResetError(null);
@@ -150,7 +166,12 @@ export function OrchestratorPanel({ messages, agents, projects, isBusy, queuedMe
           {resetError}
         </p>
       )}
-      <div ref={threadRef} className="relative flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 py-6" aria-live="polite">
+      {/* Only the text of a message is selectable: a drag started between or beside them would take the whole thread. */}
+      <div
+        ref={threadRef}
+        className="relative flex min-h-0 flex-1 select-none flex-col gap-6 overflow-y-auto px-5 py-6"
+        aria-live="polite"
+      >
         {messages.length === 0 && !isBusy && (
           <p className="m-0 text-sm text-muted-foreground">{text.orchestrator.emptyThread}</p>
         )}

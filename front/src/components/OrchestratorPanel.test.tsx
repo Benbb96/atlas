@@ -22,6 +22,11 @@ function renderPanel(messages: ChatMessage[], isBusy = false) {
   );
 }
 
+/** Answers false when the start of the selection was prevented. jsdom selects nothing: the event is sent by hand. */
+function startSelectionOn(target: Node): boolean {
+  return fireEvent(target, new Event('selectstart', { bubbles: true, cancelable: true }));
+}
+
 describe('OrchestratorPanel', () => {
   // Regression: scrollIntoView also scrolled the window, so in the stacked layout every new
   // message moved the page down to the chat and the board went out of view.
@@ -48,6 +53,32 @@ describe('OrchestratorPanel', () => {
     expect(thread?.scrollTop).toBe(640);
     expect(scrollIntoView).not.toHaveBeenCalled();
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('keeps the space between and around the messages out of the selection', () => {
+    const { container } = renderPanel([message('m1', 'Bonjour')]);
+    expect(container.querySelector('[aria-live="polite"]')?.classList).toContain('select-none');
+  });
+
+  it('starts no selection outside the text of a message', () => {
+    const { container } = renderPanel([message('m1', 'Bonjour')]);
+    const time = container.querySelector('time') as HTMLElement;
+    expect(startSelectionOn(container.querySelector('[aria-live="polite"]') as HTMLElement)).toBe(false);
+    expect(startSelectionOn(time)).toBe(false);
+    expect(startSelectionOn(time.firstChild as Text)).toBe(false);
+  });
+
+  it('lets a selection start in the text of a message', () => {
+    renderPanel([message('m1', 'Bonjour')]);
+    const text = screen.getByText('Bonjour');
+    expect(startSelectionOn(text)).toBe(true);
+    expect(startSelectionOn(text.firstChild as Text)).toBe(true);
+  });
+
+  // A prevented press stops the overlay scrollbar of macOS, drawn over the content, from dragging.
+  it('leaves every press on the thread to the browser', () => {
+    const { container } = renderPanel([message('m1', 'Bonjour')]);
+    expect(fireEvent.mouseDown(container.querySelector('[aria-live="polite"]') as HTMLElement)).toBe(true);
   });
 
   it('marks as queued only the messages the daemon lists', () => {

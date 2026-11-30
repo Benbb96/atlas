@@ -304,7 +304,8 @@ export const contractSample = {
                   "state": "current"
                 }
               ],
-              "mergeRequests": []
+              "mergeRequests": [],
+              "detail": null
             },
             "actions": [
               {
@@ -769,7 +770,8 @@ export const contractSample = {
               "state": "current"
             }
           ],
-          "mergeRequests": []
+          "mergeRequests": [],
+          "detail": null
         },
         "actions": [
           {
