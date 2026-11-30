@@ -15,6 +15,8 @@ use crate::contract::{
 };
 use crate::forge::parse_merge_request_url;
 
+use crate::brick::Effort;
+
 use super::{AgentRecord, ExtraWorkspace, MergeRequestRecord, StepRecord};
 
 fn invalid(column: &str, value: &str) -> rusqlite::Error {
@@ -41,6 +43,7 @@ pub(super) fn to_step(row: &Row<'_>) -> rusqlite::Result<StepRecord> {
         }),
     };
     let output: Option<String> = row.get("output")?;
+    let effort: Option<String> = row.get("effort")?;
     Ok(StepRecord {
         id: row.get("id")?,
         brick_id: row.get("brick_id")?,
@@ -48,6 +51,9 @@ pub(super) fn to_step(row: &Row<'_>) -> rusqlite::Result<StepRecord> {
         state: StepState::parse(&state).ok_or_else(|| invalid("state", &state))?,
         pass: row.get("pass")?,
         model: row.get("model")?,
+        effort: effort
+            .map(|effort| Effort::parse(&effort).ok_or_else(|| invalid("effort", &effort)))
+            .transpose()?,
         started_at: row.get("started_at")?,
         ended_at: row.get("ended_at")?,
         wait_ms: row.get("wait_ms")?,
@@ -180,6 +186,7 @@ fn to_step_view(step: &StepRecord) -> AgentStepView {
         state: step.state,
         pass: step.pass,
         model: step.model.clone(),
+        effort: step.effort,
         started_at: step.started_at.clone(),
         ended_at: step.ended_at.clone(),
         wait_ms: step.wait_ms,
