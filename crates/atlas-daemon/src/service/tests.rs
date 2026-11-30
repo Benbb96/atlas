@@ -1927,7 +1927,7 @@ mod validating_a_plan {
     }
 
     fn pending_plan(env: &Env, agent_id: &str) -> Option<PendingPlanView> {
-        to_agent_view(&env.agent(agent_id)).pending_plan
+        to_agent_view(&env.agent(agent_id), &env.catalogue()).pending_plan
     }
 
     /// What was typed into the agent's latest session.
@@ -3732,6 +3732,29 @@ mod grouping_agents_into_features {
             .await;
         assert_eq!(agent.feature, Some(feature.clone()));
         assert_eq!(env.service.views().expect("views")[0].feature, Some(feature));
+    }
+
+    #[tokio::test]
+    async fn sends_each_agent_of_the_board_with_the_sums_of_its_workflow() {
+        let env = Env::new();
+        let agent = env
+            .launch_with(&["qualification", "implementation", "review", "correction"])
+            .await;
+        let patch = crate::store::StepPatch {
+            state: Some(StepState::Done),
+            tool_calls: Some(Some(7)),
+            ..crate::store::StepPatch::default()
+        };
+        for step in &agent.steps[..3] {
+            env.store.update_step(&step.id, patch.clone()).expect("patch");
+        }
+        let summary = env.service.views().expect("views").remove(0).summary;
+        // The review loops on its correction: only the catalogue in service says so.
+        assert_eq!(
+            (summary.done_step_count, summary.step_count, summary.loop_pass_count),
+            (3, 4, 1)
+        );
+        assert_eq!(summary.tool_calls, Some(21));
     }
 
     #[tokio::test]
