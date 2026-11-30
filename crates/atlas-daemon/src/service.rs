@@ -21,8 +21,8 @@ use chrono::{DateTime, Utc};
 use foundry_pty::{PtyEvent, TerminalMirror};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::brick::{Brick, Effort};
-use crate::catalogue::{Catalogue, LiveCatalogue, Refresh, apply_change, check_change, describe_change};
+use crate::brick::{Brick, CacheTtl, Effort};
+use crate::catalogue::{Catalogue, LiveCatalogue, Refresh, apply_change, check_change, describe_change, set_cache_ttl};
 use crate::clock::Clock;
 use crate::config::AtlasConfig;
 use crate::contract::{
@@ -205,6 +205,8 @@ struct LiveSession {
     group: String,
     model: String,
     effort: Option<Effort>,
+    /// Prompt cache TTL its process was started with.
+    cache_ttl: CacheTtl,
     /// Whether the session was opened with the Agent tool: a later step that launches subagents needs it.
     has_subagents: bool,
     /// Skills and subagents the session was opened with: a later step that needs others opens its own.
@@ -674,6 +676,15 @@ impl AgentService {
         };
         let deps = &self.0.deps;
         apply_change(&deps.home, &self.catalogue(), &deps.config.default_steps, &change)?;
+        self.catalogue();
+        self.emit(Event::Catalogue);
+        Ok(())
+    }
+
+    /// The master picks the prompt cache TTL of a brick from the settings, for the sessions it
+    /// opens from then on.
+    pub fn set_brick_cache_ttl(&self, brick_id: &str, cache_ttl: CacheTtl) -> Result<()> {
+        set_cache_ttl(&self.0.deps.home, &self.catalogue(), brick_id, cache_ttl)?;
         self.catalogue();
         self.emit(Event::Catalogue);
         Ok(())
