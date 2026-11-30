@@ -10,8 +10,8 @@ use rusqlite::Row;
 
 use crate::contract::{
     AgentReport, AgentStatus, AgentStepView, AgentView, ChatMessage, FeatureView, MergeRequestState, MergeRequestView,
-    MessageAction, MessageKind, MessageRole, PipelineState, REPORT_FIELD, RepoView, SessionView, StepField, StepState,
-    StepUsage,
+    MessageAction, MessageKind, MessageRole, PendingPlanView, PipelineState, REPORT_FIELD, RepoView, SessionView,
+    StepField, StepState, StepUsage,
 };
 use crate::forge::parse_merge_request_url;
 
@@ -63,6 +63,8 @@ pub(super) fn to_step(row: &Row<'_>) -> rusqlite::Result<StepRecord> {
         session_id: row.get("session_id")?,
         head_sha: row.get("head_sha")?,
         findings: row.get("findings")?,
+        submitted_at: row.get("submitted_at")?,
+        submissions: row.get("submissions")?,
     })
 }
 
@@ -102,7 +104,6 @@ pub(super) fn to_agent(
         waiting_since: row.get("waiting_since")?,
         merge_requests,
         live_session_id: row.get("live_session_id")?,
-        approval_requested: row.get("approval_requested")?,
         threshold_alerted: row.get("threshold_alerted")?,
         note: row.get("note")?,
         stop_blocks: row.get("stop_blocks")?,
@@ -178,6 +179,31 @@ pub(super) fn to_repo(row: &Row<'_>) -> rusqlite::Result<RepoView> {
     })
 }
 
+/// The fields a step handed over, the report left out: it is shown apart.
+fn delivered_fields(step: &StepRecord) -> Vec<StepField> {
+    step.output
+        .iter()
+        .flatten()
+        .filter(|(name, _)| name.as_str() != REPORT_FIELD)
+        .map(|(name, text)| StepField {
+            name: name.clone(),
+            text: text.clone(),
+        })
+        .collect()
+}
+
+/// The plan of the current step while it waits for the master; an agent off the board waits for nothing.
+fn pending_plan(agent: &AgentRecord) -> Option<PendingPlanView> {
+    let step = agent.current_step().filter(|_| agent.archived_at.is_none())?;
+    Some(PendingPlanView {
+        step_id: step.id.clone(),
+        step_name: step.name.clone(),
+        version: step.submissions,
+        submitted_at: step.submitted_at.clone()?,
+        fields: delivered_fields(step),
+    })
+}
+
 fn to_step_view(step: &StepRecord) -> AgentStepView {
     AgentStepView {
         id: step.id.clone(),
@@ -193,16 +219,7 @@ fn to_step_view(step: &StepRecord) -> AgentStepView {
         usage: step.usage,
         tool_calls: step.tool_calls,
         findings: step.findings,
-        delivered: step
-            .output
-            .iter()
-            .flatten()
-            .filter(|(name, _)| name.as_str() != REPORT_FIELD)
-            .map(|(name, text)| StepField {
-                name: name.clone(),
-                text: text.clone(),
-            })
-            .collect(),
+        delivered: delivered_fields(step),
     }
 }
 
@@ -293,6 +310,7 @@ pub fn to_agent_view(agent: &AgentRecord) -> AgentView {
         live_session_id: agent.live_session_id.clone(),
         report: latest_report(&agent.steps),
         feature: agent.feature.clone(),
+        pending_plan: pending_plan(agent),
         created_at: agent.created_at.clone(),
         updated_at: agent.updated_at.clone(),
     }

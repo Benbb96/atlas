@@ -59,6 +59,10 @@ pub struct StepRecord {
     pub head_sha: Option<String>,
     /// Review steps: findings at the threshold reported by the pass.
     pub findings: Option<u32>,
+    /// ISO date `output` was handed to the master, none when no decision of his is awaited.
+    pub submitted_at: Option<String>,
+    /// How many times the step was handed to the master: tells his decision which version it is about.
+    pub submissions: u32,
 }
 
 /// Another project the agent also works in, in a worktree on the branch of its work.
@@ -138,7 +142,6 @@ pub struct AgentRecord {
     pub waiting_since: Option<String>,
     pub merge_requests: Vec<MergeRequestRecord>,
     pub live_session_id: Option<String>,
-    pub approval_requested: bool,
     pub threshold_alerted: bool,
     pub note: Option<String>,
     /// Consecutive Stop-hook refusals, reset whenever the agent makes progress.
@@ -187,7 +190,6 @@ pub struct AgentPatch {
     pub step_wait_ms: Option<i64>,
     pub waiting_since: Option<Option<String>>,
     pub live_session_id: Option<Option<String>>,
-    pub approval_requested: Option<bool>,
     pub threshold_alerted: Option<bool>,
     pub stop_blocks: Option<u32>,
     pub owns_worktree: Option<bool>,
@@ -218,6 +220,8 @@ pub struct StepPatch {
     pub session_id: Option<Option<String>>,
     pub head_sha: Option<Option<String>>,
     pub findings: Option<Option<u32>>,
+    pub submitted_at: Option<Option<String>>,
+    pub submissions: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -670,9 +674,6 @@ impl Store {
         if let Some(value) = patch.live_session_id {
             set("live_session_id = ?", text(value));
         }
-        if let Some(value) = patch.approval_requested {
-            set("approval_requested = ?", Value::Integer(value.into()));
-        }
         if let Some(value) = patch.threshold_alerted {
             set("threshold_alerted = ?", Value::Integer(value.into()));
         }
@@ -721,6 +722,12 @@ impl Store {
         }
         if let Some(value) = patch.wait_ms {
             set("wait_ms = ?", Value::Integer(value));
+        }
+        if let Some(value) = patch.submitted_at {
+            set("submitted_at = ?", text(value));
+        }
+        if let Some(value) = patch.submissions {
+            set("submissions = ?", Value::Integer(value.into()));
         }
         if let Some(value) = patch.session_id {
             set("session_id = ?", text(value));

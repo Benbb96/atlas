@@ -41,6 +41,8 @@ pub(crate) fn step(id: &str, brick_id: &str, name: &str, state: StepState, model
         session_id: None,
         head_sha: None,
         findings: None,
+        submitted_at: None,
+        submissions: 0,
     }
 }
 
@@ -128,7 +130,6 @@ pub(crate) fn review_agent() -> AgentRecord {
             ..MergeRequestRecord::default()
         }],
         live_session_id: None,
-        approval_requested: false,
         threshold_alerted: false,
         note: Some("Garder l'ancien nom en alias.".to_owned()),
         stop_blocks: 0,
