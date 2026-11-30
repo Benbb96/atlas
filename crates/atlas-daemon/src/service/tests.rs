@@ -11,10 +11,13 @@ use serde_json::{Value, json};
 use super::sessions::{PASTE_SUBMIT_DELAY, quote_argument, session_agent_args};
 use super::steps::field_text;
 use super::*;
-use crate::contract::{CatalogueChange, CatalogueDecision, CreateAgentInput, RepoInput, StepState, StepUsage};
+use crate::contract::{
+    CatalogueChange, CatalogueDecision, CreateAgentInput, MergeRequestState, PipelineState, RepoInput, StepState,
+    StepUsage,
+};
 use crate::forge::ForgeReading;
 use crate::prompts::{NO_BRANCH_NOTICE, PENDING_MESSAGE_PROMPT, RESUME_PROMPT};
-use crate::testing::{DAEMON_URL, Env, git, ids, init_repository, refusal, settle};
+use crate::testing::{DAEMON_URL, Env, git, ids, init_repository, reading, refusal, settle};
 
 const DEFAULT_BRANCH: &str = "feat/PROJ-224/relancesParEMail";
 
@@ -2196,6 +2199,338 @@ mod work_that_spans_two_repositories {
         );
     }
 
+    /// Declares the repository of the tests as the project `shop`, next to `web`.
+    async fn with_both_projects(env: &Env) -> String {
+        let input = RepoInput {
+            name: "shop".to_owned(),
+            path: env.repo_path(),
+            setup: Some(Some("echo shop".to_owned())),
+            ..RepoInput::default()
+        };
+        env.service.projects().add(input).await.expect("project");
+        with_second_project(env).await
+    }
+
+    fn on_both(env: &Env) -> CreateAgentInput {
+        CreateAgentInput {
+            repo_path: None,
+            repos: Some(ids(&["shop", "web"])),
+            ..env.launch_input()
+        }
+    }
+
+    fn worktrees_of(repo: &str) -> usize {
+        git(Path::new(repo), &["worktree", "list"]).lines().count()
+    }
+
+    #[tokio::test]
+    async fn launches_with_one_folder_per_repository_on_the_same_branch() {
+        let env = Env::new();
+        let web_path = with_both_projects(&env).await;
+        env.service
+            .projects()
+            .set_setup("web", Some("echo web"))
+            .expect("setup");
+        let agent = env.launch(on_both(&env)).await;
+        assert_eq!(agent.repo_path, env.repo_path());
+        let [web] = agent.workspaces.as_slice() else {
+            panic!("one second folder: {:?}", agent.workspaces);
+        };
+        assert_eq!(
+            (web.repo_name.as_str(), web.branch.as_str(), web.base_branch.as_str()),
+            ("web", DEFAULT_BRANCH, "main")
+        );
+        for folder in [&agent.worktree_path, &web.worktree_path] {
+            assert_eq!(
+                git(Path::new(folder), &["rev-parse", "--abbrev-ref", "HEAD"]),
+                DEFAULT_BRANCH
+            );
+        }
+        let state = read_json(&env.home.parent().expect("root").join("claude.json"));
+        assert_eq!(state["projects"][web_path.as_str()]["hasTrustDialogAccepted"], true);
+        assert_eq!(env.terminals.last().arg("--add-dir"), Some(web.worktree_path.as_str()));
+        let installs: Vec<String> = env
+            .service
+            .setup_runs(&agent)
+            .into_iter()
+            .map(|run| run.folder)
+            .collect();
+        assert_eq!(installs.len(), 2);
+        assert!(installs.contains(&agent.worktree_path) && installs.contains(&web.worktree_path));
+        let card = env
+            .messages()
+            .into_iter()
+            .find(|message| message.kind == MessageKind::Launch)
+            .expect("card");
+        assert_eq!(card.text, "Lancé avec le parcours par défaut.\nDépôts : shop, web");
+    }
+
+    #[tokio::test]
+    async fn leaves_no_agent_and_no_folder_when_a_second_repository_cannot_open() {
+        let env = Env::new();
+        let web_path = with_both_projects(&env).await;
+        // The branch of the work is the one checked out in the main folder of `web`.
+        git(Path::new(&web_path), &["checkout", "--quiet", "-b", DEFAULT_BRANCH]);
+        let message = refusal(env.service.launch(on_both(&env)).await);
+        assert!(
+            message.starts_with("préparation du dossier dans web impossible : "),
+            "{message}"
+        );
+        assert!(env.store.list_agents(true).expect("agents").is_empty());
+        assert_eq!(worktrees_of(&env.repo_path()), 1);
+        assert_eq!(git(&env.repo, &["branch", "--list", DEFAULT_BRANCH]), "");
+        assert_eq!(env.terminals.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn removes_the_second_folders_already_open_when_a_later_one_fails_and_keeps_an_existing_branch() {
+        let env = Env::new();
+        let web_path = with_both_projects(&env).await;
+        git(Path::new(&web_path), &["branch", DEFAULT_BRANCH]);
+        let api = env.repo.parent().expect("repos").join("api");
+        init_repository(&api);
+        git(&api, &["checkout", "--quiet", "-b", DEFAULT_BRANCH]);
+        let input = RepoInput {
+            name: "api".to_owned(),
+            path: api.to_string_lossy().into_owned(),
+            ..RepoInput::default()
+        };
+        env.service.projects().add(input).await.expect("project");
+        let message = refusal(
+            env.service
+                .launch(CreateAgentInput {
+                    repos: Some(ids(&["shop", "web", "api"])),
+                    ..on_both(&env)
+                })
+                .await,
+        );
+        assert!(
+            message.starts_with("préparation du dossier dans api impossible : "),
+            "{message}"
+        );
+        assert!(env.store.list_agents(true).expect("agents").is_empty());
+        assert_eq!(worktrees_of(&env.repo_path()), 1);
+        assert_eq!(worktrees_of(&web_path), 1);
+        // The branch was there before the launch: it is not Atlas's to delete.
+        assert_ne!(git(Path::new(&web_path), &["branch", "--list", DEFAULT_BRANCH]), "");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_second_folder_another_agent_works_in_and_removes_the_ones_it_made() {
+        let env = Env::new();
+        let web_path = with_both_projects(&env).await;
+        let first = env
+            .launch(CreateAgentInput {
+                ticket_ref: "PROJ-1".to_owned(),
+                repo_path: Some(web_path.clone()),
+                branch: Some(DEFAULT_BRANCH.to_owned()),
+                base_branch: Some("main".to_owned()),
+                ..env.launch_input()
+            })
+            .await;
+        let message = refusal(env.service.launch(on_both(&env)).await);
+        assert!(message.starts_with("PROJ-1 travaille déjà dans "), "{message}");
+        assert_eq!(env.store.list_agents(true).expect("agents").len(), 1);
+        assert_eq!(worktrees_of(&env.repo_path()), 1);
+        assert_eq!(worktrees_of(&web_path), 2);
+        assert!(Path::new(&first.worktree_path).exists());
+    }
+
+    #[tokio::test]
+    async fn launches_without_a_branch_on_several_repositories_only_for_work_that_never_commits() {
+        let env = Env::new();
+        with_both_projects(&env).await;
+        let committing = CreateAgentInput {
+            steps: Some(ids(&["qualification", "implementation"])),
+            mr_url: Some("https://gitlab.example/mr/9".to_owned()),
+            ..on_both(&env)
+        };
+        assert_eq!(
+            refusal(env.service.launch(committing).await),
+            "ce parcours committe sur plusieurs dépôts : donne la branche de la merge request dans branch"
+        );
+        assert_eq!(worktrees_of(&env.repo_path()), 1);
+        let reading_only = CreateAgentInput {
+            steps: Some(ids(&["review-mr"])),
+            mr_url: Some("https://gitlab.example/mr/9".to_owned()),
+            ..on_both(&env)
+        };
+        let agent = env.launch(reading_only).await;
+        assert_eq!((agent.branch.as_str(), agent.workspaces[0].branch.as_str()), ("", ""));
+        assert_eq!(
+            git(
+                Path::new(&agent.workspaces[0].worktree_path),
+                &["rev-parse", "--abbrev-ref", "HEAD"]
+            ),
+            "HEAD"
+        );
+    }
+
+    /// A review of a merge request on both projects, then a committing step added along the way.
+    async fn reviewing_both_then_asked_to_fix(env: &Env) -> AgentRecord {
+        let agent = env
+            .launch(CreateAgentInput {
+                steps: Some(ids(&["review-mr"])),
+                mr_url: Some("https://gitlab.example/mr/9".to_owned()),
+                ..on_both(env)
+            })
+            .await;
+        env.service
+            .set_workflow(
+                &agent.id,
+                &ids(&["review-mr", "qualification", "implementation"]),
+                "fix it",
+            )
+            .expect("workflow");
+        env.agent(&agent.id)
+    }
+
+    #[tokio::test]
+    async fn moves_every_folder_of_an_agent_without_a_branch_onto_the_one_it_found() {
+        let env = Env::new();
+        let web_path = with_both_projects(&env).await;
+        git(&env.repo, &["branch", "fix/mr-branch"]);
+        let before = reviewing_both_then_asked_to_fix(&env).await;
+        env.service
+            .work_on_branch(&before.id, "fix/mr-branch", None)
+            .await
+            .expect("moved");
+        let agent = env.agent(&before.id);
+        let [web] = agent.workspaces.as_slice() else {
+            panic!("one second folder: {:?}", agent.workspaces);
+        };
+        for (folder, left) in [
+            (&agent.worktree_path, &before.worktree_path),
+            (&web.worktree_path, &before.workspaces[0].worktree_path),
+        ] {
+            assert_eq!(
+                git(Path::new(folder), &["rev-parse", "--abbrev-ref", "HEAD"]),
+                "fix/mr-branch"
+            );
+            assert!(!Path::new(left).exists(), "{left}");
+        }
+        assert_eq!(
+            (agent.branch.as_str(), web.branch.as_str()),
+            ("fix/mr-branch", "fix/mr-branch")
+        );
+        assert_eq!(worktrees_of(&env.repo_path()), 2);
+        assert_eq!(worktrees_of(&web_path), 2);
+    }
+
+    #[tokio::test]
+    async fn keeps_every_folder_of_an_agent_when_one_repository_cannot_follow_it() {
+        let env = Env::new();
+        let web_path = with_both_projects(&env).await;
+        git(&env.repo, &["branch", "fix/mr-branch"]);
+        git(Path::new(&web_path), &["checkout", "-b", "fix/mr-branch"]);
+        let before = reviewing_both_then_asked_to_fix(&env).await;
+        let message = refusal(env.service.work_on_branch(&before.id, "fix/mr-branch", None).await);
+        assert!(
+            message.starts_with("préparation du dossier dans web impossible : "),
+            "{message}"
+        );
+        let agent = env.agent(&before.id);
+        assert_eq!(
+            (agent.branch, agent.worktree_path, agent.workspaces),
+            (before.branch, before.worktree_path, before.workspaces)
+        );
+        assert_eq!(worktrees_of(&env.repo_path()), 2);
+        assert_eq!(worktrees_of(&web_path), 2);
+    }
+
+    #[tokio::test]
+    async fn carries_a_front_and_back_ticket_from_its_launch_to_two_followed_merge_requests() {
+        const FRONT_MR: &str = "https://gitlab.com/team/front/-/merge_requests/1";
+        const BACK_MR: &str = "https://gitlab.com/team/back/-/merge_requests/2";
+        let env = Env::new();
+        for name in ["front", "back"] {
+            let path = env.repo.parent().expect("repos").join(name);
+            init_repository(&path);
+            let input = RepoInput {
+                name: name.to_owned(),
+                path: path.to_string_lossy().into_owned(),
+                ..RepoInput::default()
+            };
+            env.service.projects().add(input).await.expect("project");
+        }
+        let agent = env
+            .launch(CreateAgentInput {
+                repo_path: None,
+                repos: Some(ids(&["front", "back"])),
+                ..env.launch_input()
+            })
+            .await;
+        let folders = [agent.worktree_path.clone(), agent.workspaces[0].worktree_path.clone()];
+        let listed = [
+            format!(
+                "Working folder (project front, main): {}, branch {DEFAULT_BRANCH} (base main)",
+                folders[0]
+            ),
+            format!(
+                "Working folder (project back): {}, branch {DEFAULT_BRANCH} (base main)",
+                folders[1]
+            ),
+        ];
+        let start = env.service.on_session_start(&agent.id).expect("session start");
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        for line in &listed {
+            assert!(start.contains(line) && brief.contains(line), "{start}\n{brief}");
+        }
+
+        env.walk_to(&agent.id, "implementation").await;
+        for folder in &folders {
+            let draft = Path::new(folder).join("change.txt");
+            std::fs::write(&draft, "work").expect("draft");
+            let message = refusal(
+                env.service
+                    .complete_step(&agent.id, env.fields_for("implementation", &[]))
+                    .await,
+            );
+            assert!(
+                message.starts_with(&format!("git status n'est pas propre dans {folder} :")),
+                "{message}"
+            );
+            git(Path::new(folder), &["add", "change.txt"]);
+            git(Path::new(folder), &["commit", "--quiet", "-m", "change"]);
+        }
+
+        env.walk_to(&agent.id, "review").await;
+        let command = env.terminals.last().prompt().to_owned();
+        assert!(folders.iter().all(|folder| command.contains(folder)), "{command}");
+
+        env.walk_to(&agent.id, "ship").await;
+        let input = env.fields_for("ship", &[("mrUrl", FRONT_MR), ("otherMrs", BACK_MR)]);
+        env.service.complete_step(&agent.id, input).await.expect("ship");
+        settle().await;
+        let followed: Vec<String> = env
+            .agent(&agent.id)
+            .merge_requests
+            .into_iter()
+            .map(|merge_request| merge_request.url)
+            .collect();
+        assert_eq!(followed, [FRONT_MR, BACK_MR]);
+
+        let merged = || ForgeReading {
+            state: MergeRequestState::Merged,
+            ..reading()
+        };
+        env.forge.set(FRONT_MR, Ok(merged()));
+        env.forge.set(
+            BACK_MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                ..reading()
+            }),
+        );
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.agent(&agent.id).step_id, "mr-watch");
+        env.forge.set(BACK_MR, Ok(merged()));
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        settle().await;
+        assert_eq!(env.agent(&agent.id).status, AgentStatus::Done);
+    }
+
     #[tokio::test]
     async fn warns_the_master_about_a_project_that_is_not_declared() {
         let env = Env::new();
@@ -2223,7 +2558,7 @@ mod work_that_spans_two_repositories {
             env.service
                 .next_step(&agent.id)
                 .expect("brief")
-                .contains(&format!("Other working folder (project web): {second}"))
+                .contains(&format!("Working folder (project web): {second}"))
         );
         env.walk_to(&agent.id, "implementation").await;
         assert_eq!(env.terminals.last().arg("--add-dir"), Some(second.as_str()));
@@ -2738,9 +3073,8 @@ mod grouping_agents_into_features {
 
 mod following_merge_requests {
     use super::*;
-    use crate::contract::{MergeRequestState, PipelineState};
     use crate::forge::FailedJob;
-    use crate::testing::{reading, thread};
+    use crate::testing::thread;
 
     const MR: &str = "https://gitlab.com/team/shop/-/merge_requests/7";
 
@@ -2851,6 +3185,85 @@ mod following_merge_requests {
         env.clock.advance_minutes(6);
         env.service.poll_merge_requests().await.expect("poll");
         settle().await;
+    }
+
+    const OTHER_MR: &str = "https://github.com/cairn/web/pull/3";
+
+    /// Walks an agent to its ship, which opens one merge request in each of two repositories.
+    async fn ship_two_merge_requests(env: &Env) -> AgentRecord {
+        let agent = env.launch_default().await;
+        env.walk_to(&agent.id, "ship").await;
+        let input = env.fields_for("ship", &[("mrUrl", MR), ("otherMrs", OTHER_MR)]);
+        env.service.complete_step(&agent.id, input).await.expect("ship");
+        settle().await;
+        env.agent(&agent.id)
+    }
+
+    #[tokio::test]
+    async fn waits_for_every_pipeline_then_hands_over_the_failure_of_a_second_merge_request() {
+        let env = Env::new();
+        let agent = ship_two_merge_requests(&env).await;
+        env.forge.set(MR, Ok(reading()));
+        env.forge.set(
+            OTHER_MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Running,
+                ..reading()
+            }),
+        );
+        poll_past_the_quiet(&env).await;
+        let watching = env.agent(&agent.id);
+        assert_eq!(
+            (watching.step_id.as_str(), watching.status_reason.as_deref()),
+            ("mr-watch", Some("pipeline en cours"))
+        );
+
+        env.forge.set(
+            OTHER_MR,
+            Ok(ForgeReading {
+                pipeline: PipelineState::Failed,
+                failed_jobs: vec![FailedJob {
+                    name: "web-build".to_owned(),
+                    url: None,
+                }],
+                ..reading()
+            }),
+        );
+        env.clock.advance_ms(31_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        settle().await;
+        assert_eq!(env.agent(&agent.id).step_id, "address-threads");
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        assert!(brief.contains(&format!("({OTHER_MR})")), "{brief}");
+        assert!(brief.contains("- web-build"), "{brief}");
+    }
+
+    #[tokio::test]
+    async fn hands_over_the_thread_of_a_second_merge_request_and_posts_the_answer_there() {
+        let env = Env::new();
+        let agent = ship_two_merge_requests(&env).await;
+        env.forge.set(MR, Ok(reading()));
+        env.forge.set(
+            OTHER_MR,
+            Ok(ForgeReading {
+                threads: vec![thread("w1", "n1")],
+                ..reading()
+            }),
+        );
+        poll_past_the_quiet(&env).await;
+        assert_eq!(env.agent(&agent.id).step_id, "address-threads");
+        assert!(env.service.next_step(&agent.id).expect("brief").contains("thread `w1`"));
+        assert!(refusal(env.service.complete_step(&agent.id, fix_fields(&env)).await).contains("w1"));
+        env.service
+            .reply_to_thread(&agent.id, "w1", "Corrigé.")
+            .await
+            .expect("reply");
+        let answered = env.agent(&agent.id).merge_requests;
+        assert!(answered[0].answers.is_empty() && answered[1].answers.contains_key("w1"));
+        env.service
+            .complete_step(&agent.id, fix_fields(&env))
+            .await
+            .expect("fix");
     }
 
     fn fix_fields(env: &Env) -> CompleteStepInput {

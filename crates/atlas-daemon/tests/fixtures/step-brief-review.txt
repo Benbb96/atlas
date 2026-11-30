@@ -1,6 +1,7 @@
 Step: Review
 Workflow: Qualification (done) > Plan (done outside Atlas) > Review (done) > Correction (done) > [Review] > Ship
-Other working folder (project web): /wt/shop-12-web, branch fix/SHOP-12/renameShopAccount (base develop)
+Working folder (project shop, main): /wt/shop-12, branch fix/SHOP-12/renameShopAccount (base main)
+Working folder (project web): /wt/shop-12-web, branch fix/SHOP-12/renameShopAccount (base develop)
 Merge request: https://forge.test/mr/4
 Review pass 2 of 3, threshold: critical, high, medium
 
@@ -21,6 +22,9 @@ dropped: aucun
 Instructions:
 You are a fresh reviewer: you did not write this code. The deep-review report is above in
 this conversation.
+
+Several working folders: the review covers each repository, and the contract between them
+(what one sends, the other reads). Name the repository of each finding.
 
 To do:
 1. Pass 1: for each acceptance criterion of the case file, look for the code that carries it
