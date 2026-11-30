@@ -96,20 +96,42 @@ pub struct MergeRequestRecord {
 impl MergeRequestRecord {
     /// Open threads waiting for an answer: never answered, or someone wrote after the answer.
     pub fn pending_threads(&self) -> impl Iterator<Item = &ForgeThread> {
-        self.threads.iter().filter(|thread| {
-            self.answers
-                .get(&thread.id)
-                .is_none_or(|answer| answer.note_id != thread.last_note_id)
-        })
+        self.threads
+            .iter()
+            .filter(|thread| is_pending(thread, self.answers.get(&thread.id)))
     }
 }
 
-/// The agent's answer in a thread: the comment it posted, and when.
+fn is_pending(thread: &ForgeThread, answer: Option<&ThreadAnswer>) -> bool {
+    if answer.is_some_and(|answer| answer.note_id == thread.last_note_id) {
+        return false;
+    }
+    let Some(last) = thread.notes.last() else {
+        return true;
+    };
+    // The agent shares the master's account: its last word in a thread of someone else is an answer.
+    if last.is_viewer {
+        return answer.is_none() && thread.notes.iter().all(|note| note.is_viewer);
+    }
+    // After the answer, what bots wrote before the last push is an acknowledgement.
+    let is_reply =
+        |index: usize| thread.notes[index].is_viewer && thread.notes[..index].iter().any(|note| !note.is_viewer);
+    let answered_at = answer
+        .and_then(|answer| thread.notes.iter().position(|note| note.id == answer.note_id))
+        .or_else(|| (0..thread.notes.len()).rev().find(|&index| is_reply(index)));
+    let is_acknowledged = answered_at.is_some_and(|index| thread.notes[index + 1..].iter().all(|note| note.is_bot));
+    !(is_acknowledged && last.is_before_push)
+}
+
+/// The agent's answer in a thread: the comment it posted, or the one it left unanswered, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadAnswer {
     pub note_id: String,
     pub answered_at: String,
+    /// Nothing was posted: `note_id` is the last comment the agent judged to await no answer.
+    #[serde(default)]
+    pub is_silent: bool,
 }
 
 /// What goes with the text of a chat message.
@@ -616,11 +638,19 @@ impl Store {
         Ok(())
     }
 
-    /// Remembers that the agent answered a thread with the comment `note_id`, now.
-    pub fn record_answer(&self, agent_id: &str, url: &str, thread_id: &str, note_id: &str) -> Result<()> {
+    /// Remembers that the agent settled a thread at the comment `note_id`, now.
+    pub fn record_answer(
+        &self,
+        agent_id: &str,
+        url: &str,
+        thread_id: &str,
+        note_id: &str,
+        is_silent: bool,
+    ) -> Result<()> {
         let answer = ThreadAnswer {
             note_id: note_id.to_owned(),
             answered_at: self.stamp(),
+            is_silent,
         };
         let db = self.db();
         let answers: String = db.query_row(

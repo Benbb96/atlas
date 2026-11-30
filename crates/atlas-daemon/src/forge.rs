@@ -8,9 +8,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::clock::parse_iso;
 use crate::contract::{Forge, MergeRequestState, PipelineState};
 use crate::language::tr;
 use crate::tools::{first_line, run_tool};
@@ -93,6 +95,21 @@ pub struct ForgeThread {
     /// Id of the last comment: a thread whose last comment is the agent's answer waits for nobody.
     pub last_note_id: String,
     pub last_note_at: String,
+    /// The comments, in order, the oldest of a very long thread left out; empty in a thread saved by an earlier version.
+    #[serde(default)]
+    pub notes: Vec<ThreadNote>,
+}
+
+/// What of a comment tells whether its thread still waits for an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadNote {
+    pub id: String,
+    /// Written by the account `gh` or `glab` is signed in with, which the agent answers through.
+    pub is_viewer: bool,
+    pub is_bot: bool,
+    /// Older than the last push; false when a date is unknown, which keeps the thread waiting.
+    pub is_before_push: bool,
 }
 
 /// A job of the pipeline that failed.
@@ -207,7 +224,7 @@ async fn run_cli(
 const GITHUB_READ: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      title state isDraft headRefOid
+      title state isDraft headRefOid headRefName headRepository { nameWithOwner }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion detailsUrl }
@@ -216,7 +233,7 @@ const GITHUB_READ: &str = "query($owner: String!, $name: String!, $number: Int!)
       reviewThreads(first: 100) { nodes {
         id isResolved path line
         first: comments(first: 1) { nodes { body url author { login } } }
-        last: comments(last: 1) { nodes { id createdAt } }
+        last: comments(last: 100) { nodes { id createdAt viewerDidAuthor author { __typename } } }
       } }
     }
   }
@@ -255,7 +272,52 @@ async fn read_github(
         "variables": { "owner": owner, "name": name, "number": merge_request.number },
     });
     let answer = run_github(environment, merge_request, &request).await?;
-    parse_github(&answer).ok_or_else(|| unexpected_answer("gh"))
+    let activity = read_github_activity(environment, merge_request, &answer).await?;
+    parse_github(&answer, &activity).ok_or_else(|| unexpected_answer("gh"))
+}
+
+/// The latest updates of the source branch, which only the REST API dates.
+async fn read_github_activity(
+    environment: &[(String, String)],
+    merge_request: &MergeRequestRef,
+    answer: &Value,
+) -> Result<Value, String> {
+    let pull = "/data/repository/pullRequest";
+    let repository = text_at(answer, &format!("{pull}/headRepository/nameWithOwner"));
+    let branch = text_at(answer, &format!("{pull}/headRefName"));
+    let Some((repository, branch)) = repository.zip(branch) else {
+        return Ok(Value::Null);
+    };
+    let path = format!("repos/{repository}/activity");
+    let branch = format!("ref=refs/heads/{branch}");
+    let per_page = format!("per_page={PAGE_SIZE}");
+    let args = [
+        "api",
+        "--hostname",
+        &merge_request.host,
+        "-X",
+        "GET",
+        &path,
+        "-f",
+        &branch,
+        "-f",
+        &per_page,
+    ];
+    activity_or_undated(merge_request, run_cli(environment, "gh", &args, None).await)
+}
+
+/// An activity GitHub does not find (deleted fork, older GitHub Enterprise) leaves the push undated and
+/// the rest still followed. Any other failure fails the reading: undated, an answered thread would wake
+/// the agent again.
+fn activity_or_undated(merge_request: &MergeRequestRef, activity: Result<Value, String>) -> Result<Value, String> {
+    match activity {
+        Err(error) if error.contains("(HTTP 404)") => {
+            let MergeRequestRef { project, number, .. } = merge_request;
+            tracing::warn!("{project}#{number}: {error}");
+            Ok(Value::Null)
+        }
+        activity => activity,
+    }
 }
 
 fn text_at(value: &Value, pointer: &str) -> Option<String> {
@@ -279,7 +341,14 @@ fn excerpt(body: &str) -> String {
     }
 }
 
-fn parse_github(answer: &Value) -> Option<ForgeReading> {
+fn is_before(created_at: Option<&str>, pushed_at: Option<DateTime<Utc>>) -> bool {
+    created_at
+        .and_then(parse_iso)
+        .zip(pushed_at)
+        .is_some_and(|(created, pushed)| created < pushed)
+}
+
+fn parse_github(answer: &Value, activity: &Value) -> Option<ForgeReading> {
     let pull = answer.pointer("/data/repository/pullRequest")?;
     let state = match (pull["state"].as_str()?, pull["isDraft"].as_bool().unwrap_or(false)) {
         ("MERGED", _) => MergeRequestState::Merged,
@@ -337,6 +406,14 @@ fn parse_github(answer: &Value) -> Option<ForgeReading> {
     } else {
         PipelineState::Success
     };
+    // The date of the head commit would not do: an agent commits, answers, and only pushes later.
+    let pushed_at = activity
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|update| update["after"] == pull["headRefOid"])
+        .filter_map(|update| parse_iso(update["timestamp"].as_str()?))
+        .max();
     let threads = pull
         .pointer("/reviewThreads/nodes")
         .and_then(Value::as_array)
@@ -345,6 +422,19 @@ fn parse_github(answer: &Value) -> Option<ForgeReading> {
         .filter(|thread| thread["isResolved"].as_bool() == Some(false))
         .filter_map(|thread| {
             let first = thread.pointer("/first/nodes/0")?;
+            let comments = thread.pointer("/last/nodes")?.as_array()?;
+            let last = comments.last()?;
+            let notes = comments
+                .iter()
+                .filter_map(|comment| {
+                    Some(ThreadNote {
+                        id: comment["id"].as_str()?.to_owned(),
+                        is_viewer: comment["viewerDidAuthor"].as_bool() == Some(true),
+                        is_bot: comment.pointer("/author/__typename").and_then(Value::as_str) == Some("Bot"),
+                        is_before_push: is_before(comment["createdAt"].as_str(), pushed_at),
+                    })
+                })
+                .collect();
             Some(ForgeThread {
                 id: thread["id"].as_str()?.to_owned(),
                 url: first["url"].as_str().unwrap_or_default().to_owned(),
@@ -352,8 +442,9 @@ fn parse_github(answer: &Value) -> Option<ForgeReading> {
                 excerpt: excerpt(first["body"].as_str().unwrap_or_default()),
                 path: thread["path"].as_str().map(str::to_owned),
                 line: thread["line"].as_u64(),
-                last_note_id: text_at(thread, "/last/nodes/0/id")?,
-                last_note_at: text_at(thread, "/last/nodes/0/createdAt").unwrap_or_default(),
+                last_note_id: text_at(last, "/id")?,
+                last_note_at: text_at(last, "/createdAt").unwrap_or_default(),
+                notes,
             })
         })
         .collect();
@@ -403,10 +494,30 @@ async fn read_gitlab(
         ),
         None => None,
     };
-    parse_gitlab(&details, &discussions, jobs.as_ref()).ok_or_else(|| unexpected_answer("glab"))
+    let user = run_cli(environment, "glab", &["api", "--hostname", host, "user"], None).await?;
+    let viewer = text_at(&user, "/username");
+    let versions = get(format!("{base}/versions?per_page={PAGE_SIZE}")).await?;
+    parse_gitlab(&details, &discussions, jobs.as_ref(), viewer.as_deref(), &versions)
+        .ok_or_else(|| unexpected_answer("glab"))
 }
 
-fn parse_gitlab(details: &Value, discussions: &Value, jobs: Option<&Value>) -> Option<ForgeReading> {
+/// GitLab's API does not flag bots: its token and service accounts are told by their names.
+fn is_bot_username(username: &str) -> bool {
+    let is_token = (username.starts_with("project_") || username.starts_with("group_")) && username.contains("_bot");
+    is_token
+        || ["[bot]", "-bot", "_bot"]
+            .iter()
+            .any(|suffix| username.ends_with(suffix))
+        || username.starts_with("coderabbit")
+}
+
+fn parse_gitlab(
+    details: &Value,
+    discussions: &Value,
+    jobs: Option<&Value>,
+    viewer: Option<&str>,
+    versions: &Value,
+) -> Option<ForgeReading> {
     let state = match (details["state"].as_str()?, details["draft"].as_bool().unwrap_or(false)) {
         ("merged", _) => MergeRequestState::Merged,
         ("closed" | "locked", _) => MergeRequestState::Closed,
@@ -437,6 +548,13 @@ fn parse_gitlab(details: &Value, discussions: &Value, jobs: Option<&Value>) -> O
         _ => Vec::new(),
     };
     let url = details["web_url"].as_str().unwrap_or_default();
+    // A version is made by each push to the source branch.
+    let pushed_at = versions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|version| parse_iso(version["created_at"].as_str()?))
+        .max();
     let threads = discussions
         .as_array()?
         .iter()
@@ -450,6 +568,20 @@ fn parse_gitlab(details: &Value, discussions: &Value, jobs: Option<&Value>) -> O
                 return None;
             }
             let (first, last) = (notes.first()?, notes.last()?);
+            // A system note, such as "changed this line", says nothing anyone waits on.
+            let thread_notes = notes
+                .iter()
+                .filter(|note| note["system"].as_bool() != Some(true))
+                .filter_map(|note| {
+                    let username = note.pointer("/author/username").and_then(Value::as_str);
+                    Some(ThreadNote {
+                        id: id_at(note, "/id")?,
+                        is_viewer: username.is_some() && username == viewer,
+                        is_bot: username.is_some_and(is_bot_username),
+                        is_before_push: is_before(note["created_at"].as_str(), pushed_at),
+                    })
+                })
+                .collect();
             Some(ForgeThread {
                 id: discussion["id"].as_str()?.to_owned(),
                 url: format!("{url}#note_{}", id_at(first, "/id")?),
@@ -459,6 +591,7 @@ fn parse_gitlab(details: &Value, discussions: &Value, jobs: Option<&Value>) -> O
                 line: first.pointer("/position/new_line").and_then(Value::as_u64),
                 last_note_id: id_at(last, "/id")?,
                 last_note_at: text_at(last, "/created_at").unwrap_or_default(),
+                notes: thread_notes,
             })
         })
         .collect();
@@ -475,6 +608,7 @@ fn parse_gitlab(details: &Value, discussions: &Value, jobs: Option<&Value>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{MergeRequestRecord, ThreadAnswer};
 
     #[test]
     fn recognises_a_pull_request_and_a_merge_request() {
@@ -537,13 +671,16 @@ mod tests {
             "reviewThreads": { "nodes": [
                 { "id": "T1", "isResolved": false, "path": "src/a.rs", "line": 3,
                   "first": { "nodes": [{ "body": "  Rename this.  ", "url": "https://github.com/c/s/pull/1#r1", "author": { "login": "coderabbitai" } }] },
-                  "last": { "nodes": [{ "id": "C2", "createdAt": "2026-01-01T10:00:00Z" }] } },
+                  "last": { "nodes": [
+                    { "id": "C1", "createdAt": "2026-01-01T09:00:00Z", "author": { "__typename": "Bot" } },
+                    { "id": "C2", "createdAt": "2026-01-01T10:00:00Z", "author": { "__typename": "User" } }
+                  ] } },
                 { "id": "T2", "isResolved": true, "path": null, "line": null,
                   "first": { "nodes": [{ "body": "ok", "url": "u", "author": { "login": "x" } }] },
                   "last": { "nodes": [{ "id": "C3", "createdAt": "2026-01-01T10:00:00Z" }] } }
             ] }
         } } } });
-        let reading = parse_github(&answer).expect("reading");
+        let reading = parse_github(&answer, &Value::Null).expect("reading");
         assert_eq!(reading.state, MergeRequestState::Open);
         assert_eq!(reading.pipeline, PipelineState::Failed);
         assert_eq!(
@@ -564,6 +701,20 @@ mod tests {
                 line: Some(3),
                 last_note_id: "C2".to_owned(),
                 last_note_at: "2026-01-01T10:00:00Z".to_owned(),
+                notes: vec![
+                    ThreadNote {
+                        id: "C1".to_owned(),
+                        is_viewer: false,
+                        is_bot: true,
+                        is_before_push: false,
+                    },
+                    ThreadNote {
+                        id: "C2".to_owned(),
+                        is_viewer: false,
+                        is_bot: false,
+                        is_before_push: false,
+                    },
+                ],
             }]
         );
     }
@@ -581,14 +732,14 @@ mod tests {
             { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "FAILURE" },
             { "__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": null }
         ] } }));
-        let reading = parse_github(&running).expect("running");
+        let reading = parse_github(&running, &Value::Null).expect("running");
         assert_eq!(
             (reading.state, reading.pipeline),
             (MergeRequestState::Draft, PipelineState::Running)
         );
         assert!(reading.failed_jobs.is_empty());
         assert_eq!(
-            parse_github(&answer(Value::Null)).expect("none").pipeline,
+            parse_github(&answer(Value::Null), &Value::Null).expect("none").pipeline,
             PipelineState::None
         );
     }
@@ -614,7 +765,7 @@ mod tests {
             { "name": "test", "web_url": "https://gitlab.com/j/1", "allow_failure": false },
             { "name": "audit", "web_url": "https://gitlab.com/j/2", "allow_failure": true }
         ]);
-        let reading = parse_gitlab(&details, &discussions, Some(&jobs)).expect("reading");
+        let reading = parse_gitlab(&details, &discussions, Some(&jobs), None, &json!([])).expect("reading");
         assert_eq!(reading.pipeline, PipelineState::Failed);
         let jobs: Vec<&str> = reading.failed_jobs.iter().map(|job| job.name.as_str()).collect();
         assert_eq!(jobs, ["test"]);
@@ -633,11 +784,244 @@ mod tests {
             "title": "t", "state": "merged", "sha": "new", "web_url": "u",
             "head_pipeline": { "id": 9, "status": "success", "sha": "old" }
         });
-        let reading = parse_gitlab(&details, &json!([]), None).expect("reading");
+        let reading = parse_gitlab(&details, &json!([]), None, None, &json!([])).expect("reading");
         assert_eq!(
             (reading.state, reading.pipeline),
             (MergeRequestState::Merged, PipelineState::None)
         );
+    }
+
+    /// Who writes a comment of a test thread.
+    #[derive(Clone, Copy)]
+    enum By {
+        Viewer,
+        Human,
+        Bot,
+    }
+
+    /// The head commit, made before anything was written in a thread.
+    const COMMIT: &str = "2025-12-31T00:00:00Z";
+    const PUSH: &str = "2026-01-02T00:00:00Z";
+    const BEFORE: &str = "2026-01-01T00:00:00Z";
+    const AFTER: &str = "2026-01-03T00:00:00Z";
+
+    /// One thread of the comments `1`, `2`... as each forge shows it, read back by its parser.
+    fn read_threads(comments: &[(By, &str)], pushed_at: Option<&str>) -> [(Forge, ForgeThread); 2] {
+        let login = |by: By| match by {
+            By::Viewer => ("User", "atlas"),
+            By::Human => ("User", "bob"),
+            By::Bot => ("Bot", "coderabbitai"),
+        };
+        let nodes: Vec<Value> = (1..)
+            .zip(comments)
+            .map(|(id, &(by, date))| {
+                let (kind, name) = login(by);
+                json!({ "id": id.to_string(), "createdAt": date, "viewerDidAuthor": matches!(by, By::Viewer),
+                    "author": { "__typename": kind, "login": name } })
+            })
+            .collect();
+        let github = json!({ "data": { "repository": { "pullRequest": {
+            "title": "t", "state": "OPEN", "headRefOid": "head",
+            "commits": { "nodes": [{ "commit": { "committedDate": COMMIT } }] },
+            "reviewThreads": { "nodes": [{ "id": "T1", "isResolved": false,
+                "first": { "nodes": [{ "body": "b", "url": "u" }] }, "last": { "nodes": nodes } }] }
+        } } } });
+        let activity: Vec<Value> = pushed_at
+            .iter()
+            .flat_map(|date| {
+                [
+                    json!({ "after": "head", "timestamp": date }),
+                    json!({ "after": "earlier", "timestamp": "2025-12-01T00:00:00Z" }),
+                ]
+            })
+            .collect();
+        let notes: Vec<Value> = (1..)
+            .zip(comments)
+            .map(|(id, &(by, date))| {
+                json!({ "id": id, "created_at": date, "body": "b", "resolvable": true, "resolved": false,
+                    "author": { "username": login(by).1 } })
+            })
+            .collect();
+        let versions: Vec<Value> = pushed_at
+            .iter()
+            .flat_map(|date| {
+                [
+                    json!({ "created_at": "2025-12-01T00:00:00Z" }),
+                    json!({ "created_at": date }),
+                ]
+            })
+            .collect();
+        let gitlab = parse_gitlab(
+            &json!({ "title": "t", "state": "opened", "web_url": "u" }),
+            &json!([{ "id": "T1", "notes": notes }]),
+            None,
+            Some("atlas"),
+            &json!(versions),
+        );
+        [
+            (
+                Forge::Github,
+                parse_github(&github, &json!(activity))
+                    .expect("github")
+                    .threads
+                    .remove(0),
+            ),
+            (Forge::Gitlab, gitlab.expect("gitlab").threads.remove(0)),
+        ]
+    }
+
+    /// Whether the thread waits for an answer, on both forges, with the agent's answer `answer` if any.
+    fn assert_pending(comments: &[(By, &str)], pushed_at: Option<&str>, answer: Option<&str>, is_pending: bool) {
+        for (forge, thread) in read_threads(comments, pushed_at) {
+            let mut merge_request = MergeRequestRecord {
+                threads: vec![thread],
+                ..MergeRequestRecord::default()
+            };
+            if let Some(note_id) = answer {
+                let answer = ThreadAnswer {
+                    note_id: note_id.to_owned(),
+                    answered_at: BEFORE.to_owned(),
+                    is_silent: false,
+                };
+                merge_request.answers.insert("T1".to_owned(), answer);
+            }
+            let found = merge_request.pending_threads().count() == 1;
+            assert_eq!(found, is_pending, "{forge:?}");
+        }
+    }
+
+    #[test]
+    fn skips_a_thread_whose_last_comment_the_forge_account_wrote_in_reply() {
+        use By::{Human, Viewer};
+        assert_pending(&[(Human, AFTER), (Viewer, AFTER)], Some(PUSH), None, false);
+        assert_pending(
+            &[(Viewer, AFTER), (Human, AFTER), (Viewer, AFTER)],
+            Some(PUSH),
+            None,
+            false,
+        );
+        assert_pending(&[(Viewer, AFTER)], Some(PUSH), Some("1"), false);
+        assert_pending(&[(Viewer, AFTER), (Viewer, AFTER)], Some(PUSH), Some("1"), false);
+        // The master opened it: nothing answered it yet.
+        assert_pending(&[(Viewer, AFTER)], Some(PUSH), None, true);
+        assert_pending(&[(Viewer, AFTER), (Viewer, AFTER)], Some(PUSH), None, true);
+        assert_pending(&[(Viewer, AFTER), (Human, AFTER)], Some(PUSH), None, true);
+    }
+
+    #[test]
+    fn skips_an_answered_thread_followed_only_by_bot_comments_older_than_the_push() {
+        use By::{Bot, Human, Viewer};
+        let acknowledged = [(Human, BEFORE), (Viewer, BEFORE), (Bot, BEFORE)];
+        assert_pending(&acknowledged, Some(PUSH), None, false);
+        assert_pending(&acknowledged, Some(PUSH), Some("2"), false);
+        // Answered by the agent through an account the reading does not know as its own.
+        assert_pending(
+            &[(Bot, BEFORE), (Human, BEFORE), (Bot, BEFORE)],
+            Some(PUSH),
+            Some("2"),
+            false,
+        );
+        assert_pending(&acknowledged, None, None, true);
+        assert_pending(
+            &[(Human, BEFORE), (Viewer, BEFORE), (Bot, AFTER)],
+            Some(PUSH),
+            None,
+            true,
+        );
+        assert_pending(
+            &[(Viewer, BEFORE), (Human, BEFORE), (Bot, BEFORE)],
+            Some(PUSH),
+            None,
+            true,
+        );
+        assert_pending(&[(Bot, BEFORE), (Bot, BEFORE)], Some(PUSH), None, true);
+        let followed_up = [(Human, BEFORE), (Viewer, BEFORE), (Human, BEFORE), (Bot, BEFORE)];
+        assert_pending(&followed_up, Some(PUSH), None, true);
+        assert_pending(&followed_up, Some(PUSH), Some("2"), true);
+    }
+
+    #[test]
+    fn dates_the_push_rather_than_the_head_commit() {
+        use By::{Bot, Human, Viewer};
+        // Committed, answered and acknowledged, then pushed.
+        let answered = "2026-01-01T10:02:00Z";
+        let acknowledged = "2026-01-01T10:03:00Z";
+        let thread = [(Human, COMMIT), (Viewer, answered), (Bot, acknowledged)];
+        assert_pending(&thread, Some(PUSH), Some("2"), false);
+    }
+
+    #[test]
+    fn skips_a_comment_settled_without_a_reply_until_someone_writes_after_it() {
+        use By::{Bot, Human};
+        assert_pending(&[(Human, AFTER)], Some(PUSH), Some("1"), false);
+        assert_pending(&[(Human, BEFORE), (Bot, BEFORE)], Some(PUSH), Some("1"), false);
+        assert_pending(&[(Human, BEFORE), (Bot, AFTER)], Some(PUSH), Some("1"), true);
+        assert_pending(&[(Human, BEFORE), (Human, BEFORE)], Some(PUSH), Some("1"), true);
+    }
+
+    #[test]
+    fn leaves_the_push_undated_only_when_github_does_not_find_the_activity() {
+        let merge_request = parse_merge_request_url("https://github.com/cairn/atlas/pull/1").expect("link");
+        let read = |activity| activity_or_undated(&merge_request, activity);
+        let missing = "gh failed: gh: Not Found (HTTP 404)".to_owned();
+        assert_eq!(read(Err(missing)), Ok(Value::Null));
+        for error in [
+            "gh failed: gh: Server Error (HTTP 502)",
+            "gh failed: gh: API rate limit exceeded (HTTP 403)",
+            "gh does not answer",
+        ] {
+            assert_eq!(read(Err(error.to_owned())), Err(error.to_owned()));
+        }
+        assert_eq!(read(Ok(json!([]))), Ok(json!([])));
+    }
+
+    #[test]
+    fn keeps_a_thread_waiting_when_a_date_cannot_be_read() {
+        use By::{Bot, Human, Viewer};
+        let acknowledged = [(Human, BEFORE), (Viewer, BEFORE), (Bot, "yesterday")];
+        assert_pending(&acknowledged, Some(PUSH), None, true);
+        let acknowledged = [(Human, BEFORE), (Viewer, BEFORE), (Bot, BEFORE)];
+        assert_pending(&acknowledged, Some("yesterday"), None, true);
+    }
+
+    #[test]
+    fn ignores_the_system_notes_of_gitlab_to_tell_who_spoke_last() {
+        let note = |id: u64, username: &str, is_system: bool| {
+            json!({ "id": id, "author": { "username": username }, "system": is_system,
+                "resolvable": !is_system, "resolved": false })
+        };
+        let discussions = json!([{ "id": "d1", "notes": [
+            note(1, "bob", false), note(2, "atlas", false), note(3, "bob", true)
+        ] }]);
+        let details = json!({ "title": "t", "state": "opened", "web_url": "u" });
+        let is_pending = |viewer| {
+            let reading = parse_gitlab(&details, &discussions, None, viewer, &json!([])).expect("reading");
+            let merge_request = MergeRequestRecord {
+                threads: reading.threads,
+                ..MergeRequestRecord::default()
+            };
+            merge_request.pending_threads().count() == 1
+        };
+        assert!(!is_pending(Some("atlas")));
+        // An account `glab` does not name leaves the thread waiting.
+        assert!(is_pending(None));
+    }
+
+    #[test]
+    fn tells_a_gitlab_bot_by_its_username() {
+        for name in [
+            "project_12_bot",
+            "group_3_bot_a1f",
+            "renovate[bot]",
+            "danger-bot",
+            "ci_bot",
+            "coderabbitai",
+        ] {
+            assert!(is_bot_username(name), "{name}");
+        }
+        for name in ["bob", "abbot", "project_lead", "robotnik"] {
+            assert!(!is_bot_username(name), "{name}");
+        }
     }
 
     #[test]

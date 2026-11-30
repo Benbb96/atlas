@@ -3826,7 +3826,7 @@ mod grouping_agents_into_features {
 
 mod following_merge_requests {
     use super::*;
-    use crate::forge::{FailedJob, ForgeThread};
+    use crate::forge::{FailedJob, ForgeThread, ThreadNote};
     use crate::testing::thread;
 
     const MR: &str = "https://gitlab.com/team/shop/-/merge_requests/7";
@@ -4008,7 +4008,7 @@ mod following_merge_requests {
         assert!(env.service.next_step(&agent.id).expect("brief").contains("thread `w1`"));
         assert!(refusal(env.service.complete_step(&agent.id, fix_fields(&env)).await).contains("w1"));
         env.service
-            .reply_to_thread(&agent.id, "w1", "Corrigé.")
+            .reply_to_thread(&agent.id, "w1", Some("Corrigé."))
             .await
             .expect("reply");
         let answered = env.agent(&agent.id).merge_requests;
@@ -4097,11 +4097,11 @@ mod following_merge_requests {
             "threads sans réponse : d1. Réponds à chacun avec reply_to_thread : ce qui est corrigé et dans quel commit, ou pourquoi tu le laisses."
         );
         assert_eq!(
-            refusal(env.service.reply_to_thread(&agent.id, "ghost", "?").await),
+            refusal(env.service.reply_to_thread(&agent.id, "ghost", Some("?")).await),
             "thread inconnu : ghost. Les ids des threads ouverts sont dans la section feedback du dossier."
         );
         env.service
-            .reply_to_thread(&agent.id, "d1", "Renommé dans abc123.")
+            .reply_to_thread(&agent.id, "d1", Some("Renommé dans abc123."))
             .await
             .expect("reply");
         assert_eq!(
@@ -4147,6 +4147,71 @@ mod following_merge_requests {
     }
 
     #[tokio::test]
+    async fn leaves_a_thread_that_waits_for_no_answer_out_of_the_feedback_and_of_the_board() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        let note = |id: &str, is_viewer| ThreadNote {
+            id: id.to_owned(),
+            is_viewer,
+            is_bot: false,
+            is_before_push: false,
+        };
+        let answered_outside = ForgeThread {
+            notes: vec![note("n1", false), note("n2", true)],
+            ..thread("done", "n2")
+        };
+        env.forge.set(
+            MR,
+            Ok(ForgeReading {
+                threads: vec![thread("d1", "n3"), answered_outside],
+                ..reading()
+            }),
+        );
+        poll_past_the_quiet(&env).await;
+        let watch = &env.agent(&agent.id).steps[7];
+        assert_eq!(watch.findings, Some(1));
+        let brief = env.service.next_step(&agent.id).expect("brief");
+        assert!(
+            brief.contains("thread `d1`") && !brief.contains("thread `done`"),
+            "{brief}"
+        );
+        assert_eq!(
+            env.service.views().expect("views")[0].merge_requests[0].pending_threads,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn closes_a_thread_without_a_word_until_someone_writes_in_it_again() {
+        let env = Env::new();
+        let agent = ship_the_merge_request(&env).await;
+        let waiting = |last_note_id: &str| ForgeReading {
+            threads: vec![thread("d1", last_note_id)],
+            ..reading()
+        };
+        env.forge.set(MR, Ok(waiting("n1")));
+        poll_past_the_quiet(&env).await;
+        env.service
+            .reply_to_thread(&agent.id, "d1", None)
+            .await
+            .expect("silent answer");
+        assert!(env.forge.replies().is_empty());
+        let merge_request = env.agent(&agent.id).merge_requests.remove(0);
+        let answer = &merge_request.answers["d1"];
+        assert_eq!((answer.note_id.as_str(), answer.is_silent), ("n1", true));
+        assert_eq!(merge_request.pending_threads().count(), 0);
+        env.service
+            .complete_step(&agent.id, fix_fields(&env))
+            .await
+            .expect("fix");
+
+        env.forge.set(MR, Ok(waiting("n2")));
+        env.clock.advance_ms(301_000);
+        env.service.poll_merge_requests().await.expect("poll");
+        assert_eq!(env.agent(&agent.id).merge_requests[0].pending_threads().count(), 1);
+    }
+
+    #[tokio::test]
     async fn hands_over_a_failed_pipeline_at_once_and_counts_a_thread_answered_again() {
         let env = Env::new();
         let agent = ship_the_merge_request(&env).await;
@@ -4188,7 +4253,7 @@ mod following_merge_requests {
     /// Answers the thread, closes the fix with what it says it did, and ships it.
     async fn fix_and_ship(env: &Env, agent_id: &str, thread_id: &str) {
         env.service
-            .reply_to_thread(agent_id, thread_id, "ok")
+            .reply_to_thread(agent_id, thread_id, Some("ok"))
             .await
             .expect("reply");
         let (fixed, declined) = (format!("fix of {thread_id}"), format!("nothing of {thread_id}"));
@@ -4293,7 +4358,10 @@ mod following_merge_requests {
         for pass in 1..max_passes {
             let id = format!("d{pass}");
             hand_over_a_thread(&env, &id).await;
-            env.service.reply_to_thread(&agent.id, &id, "ok").await.expect("reply");
+            env.service
+                .reply_to_thread(&agent.id, &id, Some("ok"))
+                .await
+                .expect("reply");
             let input = env.fields_for("address-threads", &[("declined", "none")]);
             env.service.complete_step(&agent.id, input).await.expect("fix");
             settle().await;
