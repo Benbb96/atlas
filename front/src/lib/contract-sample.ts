@@ -344,6 +344,9 @@ export const contractSample = {
           }
         ],
         "orchestratorBusy": true,
+        "queuedMessageIds": [
+          "message-2"
+        ],
         "isKeepingAwake": true
       }
     },
@@ -798,6 +801,12 @@ export const contractSample = {
     {
       "type": "orchestrator",
       "busy": false
+    },
+    {
+      "type": "queued",
+      "messageIds": [
+        "message-2"
+      ]
     },
     {
       "type": "keepingAwake",
