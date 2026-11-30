@@ -4,6 +4,7 @@
 //! The HTTP API and the WebSockets, as a client meets them.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::header::CONTENT_TYPE;
@@ -421,6 +422,9 @@ mod rest_api {
         };
         for origin in ["https://evil.example", "null"] {
             assert_eq!(from(origin, "/api/messages".to_owned()).await, StatusCode::FORBIDDEN);
+            for path in ["/api/orchestrator/runs/r1/stop", "/api/messages/m1/withdraw"] {
+                assert_eq!(from(origin, path.to_owned()).await, StatusCode::FORBIDDEN, "{path}");
+            }
             assert_eq!(
                 from(origin, format!("/api/agents/{}/archive", agent.id)).await,
                 StatusCode::FORBIDDEN
@@ -467,6 +471,9 @@ mod rest_api {
             (Method::POST, "/api/notes".to_owned()),
             (Method::GET, "/api/notes".to_owned()),
             (Method::POST, "/api/orchestrator/reset".to_owned()),
+            (Method::POST, "/api/orchestrator/runs/r1/stop".to_owned()),
+            (Method::POST, "/api/messages/m1/withdraw".to_owned()),
+            (Method::POST, "/mcp/orchestrator/queue".to_owned()),
             (Method::POST, "/api/messages".to_owned()),
             (Method::GET, "/api/tools".to_owned()),
             (Method::GET, "/api/usage".to_owned()),
@@ -941,6 +948,98 @@ mod rest_api {
             ]
         );
         assert_eq!(factory.prompts(), ["Oui, lance-le."]);
+    }
+
+    #[tokio::test]
+    async fn stops_the_current_request_and_withdraws_a_waiting_one_each_only_in_time() {
+        let factory = factory_whose_runs_wait_for(Some(Arc::new(Semaphore::new(0))));
+        for text in ["un", "deux"] {
+            factory.post("/api/messages", Some(json!({ "text": text }))).await;
+            settle().await;
+        }
+        let state = factory.get("/api/state").await.json();
+        let run_id = state["stoppableRunId"].as_str().expect("run").to_owned();
+        let waiting = state["queuedMessageIds"][0].as_str().expect("waiting").to_owned();
+        let withdraw = format!("/api/messages/{waiting}/withdraw");
+        assert_eq!(factory.post(&withdraw, None).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(factory.post(&withdraw, None).await.status, StatusCode::CONFLICT);
+
+        // What the queued run does through its own route is told; a validation's calls are not.
+        let warning = json!({ "text": "Attention." });
+        factory
+            .call_tool("/mcp/orchestrator/queue", "notify_master", warning)
+            .await;
+        let feature = json!({ "title": "Panier" });
+        factory.call_tool("/mcp/orchestrator", "create_feature", feature).await;
+        let stop = format!("/api/orchestrator/runs/{run_id}/stop");
+        assert_eq!(factory.post(&stop, None).await.status, StatusCode::NO_CONTENT);
+        settle().await;
+        assert_eq!(
+            factory.post(&stop, None).await.json(),
+            json!({ "error": "cette requête est déjà terminée" })
+        );
+
+        assert_eq!(
+            factory.env.last_message().text,
+            "Requête arrêtée. Déjà fait :\n\n- Avertissement posté dans le fil"
+        );
+        let state = factory.get("/api/state").await.json();
+        assert_eq!(
+            (&state["stoppableRunId"], &state["orchestratorBusy"]),
+            (&Value::Null, &json!(false))
+        );
+        assert_eq!(factory.prompts(), ["un"]);
+    }
+
+    #[tokio::test]
+    async fn finishes_a_tool_call_whose_connection_is_cut_by_the_stop_of_its_run() {
+        let factory = factory_whose_runs_wait_for(Some(Arc::new(Semaphore::new(0))));
+        factory.post("/api/messages", Some(json!({ "text": "un" }))).await;
+        settle().await;
+        let launch = json!({
+            "ticketRef": "PROJ-12", "repoPath": factory.env.repo_path(),
+            "steps": ["qualification", "implementation"], "reason": "Demandé.",
+        });
+        let call = factory.call_tool("/mcp/orchestrator/queue", "launch_agent", launch);
+        // Polled once, then dropped, as hyper does with the handler of a connection that closes.
+        let early = tokio::time::timeout(Duration::ZERO, call).await;
+        assert!(early.is_err(), "{early:?}");
+        for _ in 0..500 {
+            if !factory.env.store.list_agents(false).expect("agents").is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the launch was cut halfway");
+    }
+
+    #[tokio::test]
+    async fn refuses_the_tools_of_the_queued_route_once_no_run_holds_it() {
+        let factory = factory();
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "notify_master", "arguments": { "text": "Attention." } },
+        });
+        let answer = factory.post("/mcp/orchestrator/queue", Some(call)).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT);
+        assert!(factory.env.messages().is_empty());
+    }
+
+    #[tokio::test]
+    async fn tells_the_clients_the_stoppable_run_and_the_withdrawn_messages() {
+        let env = Env::new();
+        let catalogue = env.catalogue();
+        let told =
+            |event: Event| serde_json::to_value(to_server_event(event, &catalogue).expect("told")).expect("json");
+        assert_eq!(
+            told(Event::Running(Some("r1".to_owned()))),
+            json!({ "type": "running", "runId": "r1" })
+        );
+        assert_eq!(told(Event::Running(None)), json!({ "type": "running", "runId": null }));
+        assert_eq!(
+            told(Event::Withdrawn(vec!["m1".to_owned()])),
+            json!({ "type": "messagesRemoved", "messageIds": ["m1"] })
+        );
     }
 
     #[tokio::test]

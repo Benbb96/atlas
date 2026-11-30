@@ -36,7 +36,7 @@ use crate::contract::{
 };
 use crate::error::{Error, Result};
 use crate::mcp::McpServer;
-use crate::orchestrator::Orchestrator;
+use crate::orchestrator::{Orchestrator, RunActions};
 use crate::service::{AgentService, Event, TerminalEvent};
 use crate::store::{MessageExtras, Store, to_agent_view};
 use crate::tools::ToolsProbe;
@@ -268,6 +268,7 @@ fn snapshot(state: &ServerDeps) -> Result<Snapshot> {
         messages: state.orchestrator.conversation()?,
         orchestrator_busy: state.orchestrator.is_busy(),
         queued_message_ids: state.orchestrator.queued_message_ids(),
+        stoppable_run_id: state.orchestrator.stoppable_run_id(),
         is_keeping_awake: state.service.is_keeping_awake(),
     })
 }
@@ -479,6 +480,22 @@ async fn reset_orchestrator(State(state): State<AppState>) -> Response {
     }
 }
 
+/// The master gives up the request under way.
+async fn stop_orchestrator_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.orchestrator.stop_run(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error, StatusCode::CONFLICT),
+    }
+}
+
+/// The master takes back a message that waits its turn.
+async fn withdraw_message(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.orchestrator.withdraw(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => failure(error, StatusCode::CONFLICT),
+    }
+}
+
 /// Stores a chat message and tells the clients.
 fn say(state: &ServerDeps, role: MessageRole, kind: MessageKind, text: &str) -> Result<()> {
     let extras = MessageExtras {
@@ -627,15 +644,33 @@ async fn agent_mcp(
     }
 }
 
-async fn orchestrator_mcp(State(state): State<AppState>, body: Bytes) -> Response {
+async fn serve_orchestrator_mcp(state: &ServerDeps, actions: Option<RunActions>, body: &Bytes) -> Response {
     serve_mcp(
         McpServer::Orchestrator {
             service: state.service.clone(),
             store: state.store.clone(),
+            actions,
         },
-        &body,
+        body,
     )
     .await
+}
+
+async fn orchestrator_mcp(State(state): State<AppState>, body: Bytes) -> Response {
+    serve_orchestrator_mcp(&state, None, &body).await
+}
+
+/// The tools as the chat and anomaly runs call them: what they do is noted for the current one.
+/// Refused once no run holds its place: what still calls then is being killed.
+async fn queued_orchestrator_mcp(State(state): State<AppState>, body: Bytes) -> Response {
+    let Some(actions) = state.orchestrator.run_actions() else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    // Stopping the run kills its client, and the handler is dropped with the connection: a call
+    // under way, such as a launch, is finished apart instead of being left halfway.
+    let call = tokio::spawn(async move { serve_orchestrator_mcp(&state, Some(actions), &body).await });
+    call.await
+        .unwrap_or_else(|error| internal(Error::internal(error.to_string())))
 }
 
 /// Stateless Streamable HTTP: no stream to open with GET, no session to end with DELETE.
@@ -664,6 +699,8 @@ fn to_server_event(event: Event, catalogue: &Catalogue) -> Option<ServerEvent> {
         Event::Message(message) => ServerEvent::Message { message },
         Event::Busy(busy) => ServerEvent::Orchestrator { busy },
         Event::Queued(message_ids) => ServerEvent::Queued { message_ids },
+        Event::Running(run_id) => ServerEvent::Running { run_id },
+        Event::Withdrawn(message_ids) => ServerEvent::MessagesRemoved { message_ids },
         Event::KeepingAwake(is_keeping_awake) => ServerEvent::KeepingAwake { is_keeping_awake },
         Event::Reset => ServerEvent::Reset,
     })
@@ -822,6 +859,8 @@ pub fn build_router(deps: ServerDeps) -> Router {
         .route("/api/notes", get(list_global_notes).post(add_global_note))
         .route("/api/messages/{id}/catalogue-change", post(decide_catalogue_change))
         .route("/api/orchestrator/reset", post(reset_orchestrator))
+        .route("/api/orchestrator/runs/{id}/stop", post(stop_orchestrator_run))
+        .route("/api/messages/{id}/withdraw", post(withdraw_message))
         .route("/api/language", post(set_language))
         .route("/api/bricks/{id}/enabled", post(set_brick_enabled))
         .route("/api/messages", post(post_message))
@@ -835,6 +874,12 @@ pub fn build_router(deps: ServerDeps) -> Router {
         .route(
             "/mcp/orchestrator",
             post(orchestrator_mcp)
+                .get(mcp_method_not_allowed)
+                .delete(mcp_method_not_allowed),
+        )
+        .route(
+            "/mcp/orchestrator/queue",
+            post(queued_orchestrator_mcp)
                 .get(mcp_method_not_allowed)
                 .delete(mcp_method_not_allowed),
         )

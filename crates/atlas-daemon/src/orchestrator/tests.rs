@@ -6,7 +6,9 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::contract::{CreateAgentInput, MessageKind};
+use crate::contract::{CreateAgentInput, MessageAction, MessageKind};
+use crate::language::Language;
+use crate::mcp::McpServer;
 use crate::store::RepoRecord;
 use crate::testing::{Env, planned, settle};
 
@@ -17,6 +19,22 @@ struct Script {
     answers: Arc<Mutex<Vec<std::result::Result<ClaudeResult, String>>>>,
     /// When set, a run waits here until the test lets it go.
     gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Prompts of the runs given up before they answered.
+    dropped: Arc<Mutex<Vec<String>>>,
+}
+
+/// Notes the run it stands for when its future is dropped before it answers.
+struct DropFlag {
+    prompt: Option<String>,
+    dropped: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        if let Some(prompt) = self.prompt.take() {
+            self.dropped.lock().expect("dropped").push(prompt);
+        }
+    }
 }
 
 impl Script {
@@ -44,15 +62,24 @@ impl Script {
         self.runs.lock().expect("runs").clone()
     }
 
+    fn dropped(&self) -> Vec<String> {
+        self.dropped.lock().expect("dropped").clone()
+    }
+
     fn runner(&self) -> ClaudeRunner {
         let script = self.clone();
         Arc::new(move |run| {
             let script = script.clone();
             Box::pin(async move {
+                let mut flag = DropFlag {
+                    prompt: Some(run.prompt.clone()),
+                    dropped: Arc::clone(&script.dropped),
+                };
                 script.runs.lock().expect("runs").push(run);
                 if let Some(gate) = &script.gate {
                     gate.acquire().await.expect("gate").forget();
                 }
+                flag.prompt = None;
                 let mut answers = script.answers.lock().expect("answers");
                 if answers.is_empty() {
                     Ok(said("C'est noté.", "orch-1"))
@@ -222,7 +249,8 @@ async fn starts_a_fresh_session_after_a_reset_and_hides_the_old_thread() {
         script.runs()[1],
         ClaudeRun {
             prompt: "Après".to_owned(),
-            resume_id: None
+            resume_id: None,
+            is_queued: true
         }
     );
     assert_eq!(orchestrator.conversation().expect("conversation").len(), 1);
@@ -350,6 +378,7 @@ async fn interleaves_anomalies_in_arrival_order_and_runs_validations_apart() {
         validation.prompt
     );
     assert_eq!(validation.resume_id, None);
+    assert!(!validation.is_queued);
 
     env.service.warn_master("Un avertissement.", None).expect("warning");
     env.launch(CreateAgentInput {
@@ -716,6 +745,7 @@ async fn gives_up_a_run_that_never_answers() {
     let outcome = runner(ClaudeRun {
         prompt: "bonjour".to_owned(),
         resume_id: None,
+        is_queued: true,
     })
     .await;
     assert_eq!(
@@ -753,6 +783,7 @@ async fn describes_to_the_orchestrator_the_bricks_as_the_master_last_edited_them
     let _ = runner(ClaudeRun {
         prompt: "bonjour".to_owned(),
         resume_id: None,
+        is_queued: true,
     })
     .await;
     assert!(prompt().contains("Cadrage du ticket et du code"));
@@ -762,6 +793,7 @@ async fn describes_to_the_orchestrator_the_bricks_as_the_master_last_edited_them
     let _ = runner(ClaudeRun {
         prompt: "hello".to_owned(),
         resume_id: None,
+        is_queued: true,
     })
     .await;
     assert!(prompt().contains("The master reads English."));
@@ -827,4 +859,437 @@ async fn recaps_only_what_came_before_the_message_it_answers() {
         "{}",
         rotated.prompt
     );
+}
+
+fn stop_current(orchestrator: &Orchestrator) {
+    let run_id = orchestrator.stoppable_run_id().expect("a run to stop");
+    orchestrator.stop_run(&run_id).expect("stop");
+}
+
+#[tokio::test]
+async fn stops_the_current_run_then_starts_the_next_message_and_stays_usable() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let first = post(&env, &orchestrator, "un");
+    let second = post(&env, &orchestrator, "deux");
+    settle().await;
+    let first_run = orchestrator.stoppable_run_id().expect("first run");
+
+    stop_current(&orchestrator);
+    first.await.expect("first");
+    settle().await;
+    assert_eq!(script.dropped(), ["un"]);
+    assert!(texts(&env).contains(&"Requête arrêtée avant toute action.".to_owned()));
+    assert!(
+        env.messages()
+            .iter()
+            .all(|message| message.kind != MessageKind::OrchestratorError)
+    );
+    // The next message runs in a fresh session that reads the stopped request again.
+    let next = script.runs().remove(1);
+    assert_eq!(next.resume_id, None);
+    assert!(
+        next.prompt
+            .contains("Master: un\nYou: Requête arrêtée avant toute action.\n"),
+        "{}",
+        next.prompt
+    );
+    assert!(next.prompt.ends_with("Message of the master:\ndeux"), "{}", next.prompt);
+    assert_ne!(orchestrator.stoppable_run_id(), Some(first_run));
+
+    script.release(2);
+    second.await.expect("second");
+    assert!(!orchestrator.is_busy());
+    assert_eq!(orchestrator.stoppable_run_id(), None);
+    post(&env, &orchestrator, "trois").await.expect("third");
+    assert_eq!(script.runs()[2].resume_id.as_deref(), Some("orch-1"));
+}
+
+#[tokio::test]
+async fn refuses_to_stop_a_run_that_has_ended_and_leaves_the_current_one_alone() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let first = post(&env, &orchestrator, "un");
+    let second = post(&env, &orchestrator, "deux");
+    settle().await;
+    let ended = orchestrator.stoppable_run_id().expect("first run");
+    script.release(1);
+    first.await.expect("first");
+    settle().await;
+
+    for stale in [ended.as_str(), "unknown"] {
+        let Err(Error::Refusal(message)) = orchestrator.stop_run(stale) else {
+            panic!("stop of {stale} accepted");
+        };
+        assert_eq!(message, "cette requête est déjà terminée");
+    }
+    script.release(1);
+    second.await.expect("second");
+    assert!(script.dropped().is_empty());
+    assert!(!texts(&env).contains(&"Requête arrêtée avant toute action.".to_owned()));
+}
+
+#[tokio::test]
+async fn tells_the_clients_which_run_may_be_stopped() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let mut events = env.service.subscribe();
+    let mut told = move || -> Vec<Option<String>> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::Running(run_id) => Some(run_id),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = post(&env, &orchestrator, "un");
+    settle().await;
+    let run_id = orchestrator.stoppable_run_id();
+    assert_eq!(told(), std::slice::from_ref(&run_id));
+    stop_current(&orchestrator);
+    first.await.expect("first");
+    assert_eq!(told(), [None]);
+}
+
+#[tokio::test]
+async fn never_stops_a_validation_nor_approves_its_step() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    orchestrator.listen();
+    let agent = env.launch_default().await;
+    let (service, agent_id, input) = (
+        env.service.clone(),
+        agent.id.clone(),
+        env.fields_for("qualification", &[]),
+    );
+    let closing = tokio::spawn(async move { service.complete_step(&agent_id, input).await });
+    settle().await;
+    // A validation alone is nothing the master may stop.
+    assert!(orchestrator.is_busy());
+    assert_eq!(orchestrator.stoppable_run_id(), None);
+
+    let chat = post(&env, &orchestrator, "un");
+    settle().await;
+    stop_current(&orchestrator);
+    chat.await.expect("chat");
+    settle().await;
+    assert_eq!(script.dropped(), ["un"]);
+    assert_eq!(env.agent(&agent.id).step_id, "qualification");
+    assert!(orchestrator.is_busy());
+
+    script.release(1);
+    closing.await.expect("join").expect("reply");
+    settle().await;
+    assert!(!orchestrator.is_busy());
+}
+
+#[tokio::test]
+async fn stops_the_analysis_of_an_anomaly_without_losing_the_chat_session() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let agent = env.launch_default().await;
+    script.release(1);
+    post(&env, &orchestrator, "un").await.expect("chat");
+    let anomaly = tokio::spawn(orchestrator.handle_anomaly(Anomaly::Threshold {
+        agent_id: agent.id.clone(),
+    }));
+    settle().await;
+    stop_current(&orchestrator);
+    anomaly.await.expect("anomaly");
+    let told = env.last_message();
+    assert_eq!(
+        told.text,
+        "Analyse de l'anomalie de PROJ-224 arrêtée avant toute action."
+    );
+    assert_eq!(told.agent_id, Some(agent.id));
+    assert_eq!(told.actions, [MessageAction::Session]);
+    assert!(
+        env.messages()
+            .iter()
+            .all(|message| message.kind != MessageKind::OrchestratorError)
+    );
+    script.release(1);
+    post(&env, &orchestrator, "deux").await.expect("chat");
+    assert_eq!(script.runs()[2].resume_id.as_deref(), Some("orch-1"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kills_the_whole_process_tree_of_a_stopped_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let home = tempfile::tempdir().expect("home");
+    let command = home.path().join("claude");
+    let pid_file = home.path().join("child.pid");
+    let script = format!(
+        "#!/bin/sh\nsleep 30 &\necho $! > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nwait\n",
+        pid_file.display()
+    );
+    std::fs::write(&command, script).expect("script");
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let config = AtlasConfig {
+        claude_command: command.to_string_lossy().into_owned(),
+        ..AtlasConfig::default()
+    };
+    let catalogue = LiveCatalogue::load(home.path()).expect("catalogue");
+    let runner = create_claude_runner(&config, home.path(), "http://127.0.0.1:1", "token", &catalogue).expect("runner");
+    let orchestrator = Orchestrator::new(
+        env.store.clone(),
+        env.service.clone(),
+        runner,
+        &config,
+        env.clock.clock(),
+    );
+    let run = post(&env, &orchestrator, "un");
+
+    wait_until("the child started", || pid_file.exists()).await;
+    let pid = std::fs::read_to_string(&pid_file).expect("pid").trim().to_owned();
+    let is_alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill")
+            .success()
+    };
+    assert!(is_alive());
+    stop_current(&orchestrator);
+    run.await.expect("run");
+    wait_until("the child died", || !is_alive()).await;
+}
+
+/// Polls in real time, for what a process of its own does.
+#[cfg(unix)]
+async fn wait_until(what: &str, is_done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if is_done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never happened: {what}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hands_the_queued_runs_their_own_way_to_the_tools() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().expect("home");
+    let command = home.path().join("claude");
+    // Answers with the content of the file given to --mcp-config.
+    std::fs::write(
+        &command,
+        "#!/bin/sh\nwhile [ \"$1\" != --mcp-config ]; do shift; done\nprintf '{\"result\":\"%s\"}' \"$(grep -o 'mcp/orchestrator[a-z/]*' \"$2\")\"\n",
+    )
+    .expect("script");
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let config = AtlasConfig {
+        claude_command: command.to_string_lossy().into_owned(),
+        ..AtlasConfig::default()
+    };
+    let catalogue = LiveCatalogue::load(home.path()).expect("catalogue");
+    let runner = create_claude_runner(&config, home.path(), "http://127.0.0.1:1", "token", &catalogue).expect("runner");
+    for (is_queued, path) in [(true, "mcp/orchestrator/queue"), (false, "mcp/orchestrator")] {
+        let run = ClaudeRun {
+            prompt: "bonjour".to_owned(),
+            resume_id: None,
+            is_queued,
+        };
+        assert_eq!(runner(run).await.expect("result").text, path);
+    }
+}
+
+/// Calls a tool of the orchestrator, as the run whose actions are `actions` does.
+async fn use_tool(env: &Env, actions: Option<RunActions>, tool: &str, arguments: serde_json::Value) {
+    let server = McpServer::Orchestrator {
+        service: env.service.clone(),
+        store: env.store.clone(),
+        actions,
+    };
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    });
+    server.handle(call).await.expect("answer");
+}
+
+#[tokio::test]
+async fn says_what_a_stopped_run_had_already_done_and_keeps_it() {
+    for (language, expected) in [
+        (
+            Language::Fr,
+            "Requête arrêtée. Déjà fait :\n\n- Avertissement posté dans le fil\n- Agent PROJ-224 arrêté",
+        ),
+        (
+            Language::En,
+            "Request stopped. Already done:\n\n- Warning posted in the thread\n- Agent PROJ-224 stopped",
+        ),
+    ] {
+        crate::language::speak(language);
+        let (env, script) = (Env::new(), Script::gated());
+        let orchestrator = orchestrator(&env, &script);
+        let agent = env.launch_default().await;
+        let run = post(&env, &orchestrator, "un");
+        settle().await;
+        let actions = orchestrator.run_actions();
+        let warning = serde_json::json!({ "text": "Attention." });
+        use_tool(&env, actions.clone(), "notify_master", warning.clone()).await;
+        // Neither a tool that only reads, nor one that fails, nor a validation's is its doing.
+        use_tool(&env, actions.clone(), "list_agents", serde_json::json!({})).await;
+        use_tool(
+            &env,
+            actions.clone(),
+            "archive_agent",
+            serde_json::json!({ "agentId": "ghost" }),
+        )
+        .await;
+        use_tool(&env, None, "create_feature", serde_json::json!({ "title": "Panier" })).await;
+        let stop = serde_json::json!({ "agentId": agent.id, "reason": "Demandé." });
+        use_tool(&env, actions.clone(), "stop_agent", stop).await;
+
+        stop_current(&orchestrator);
+        assert!(orchestrator.run_actions().is_none());
+        run.await.expect("run");
+        assert_eq!(env.last_message().text, expected);
+        assert!(texts(&env).contains(&"Attention.".to_owned()));
+        assert!(
+            env.messages()
+                .iter()
+                .all(|message| message.kind != MessageKind::OrchestratorError)
+        );
+    }
+}
+
+#[tokio::test]
+async fn withdraws_a_queued_message_whose_run_never_starts_the_others_keeping_their_order() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let first = post(&env, &orchestrator, "un");
+    env.clock.advance_ms(10);
+    env.store
+        .add_message(MessageRole::User, "deux", None, MessageExtras::default())
+        .expect("message");
+    let second_id = env.last_message().id;
+    // What came with the message, such as the notice of a broadcast nobody received.
+    env.store
+        .add_message(
+            MessageRole::Assistant,
+            "Aucun agent actif.",
+            None,
+            MessageExtras::default(),
+        )
+        .expect("notice");
+    let second = tokio::spawn(orchestrator.chat("deux".to_owned(), Vec::new(), Vec::new()));
+    let third = post(&env, &orchestrator, "trois");
+    let third_id = env.last_message().id;
+    let fourth = post(&env, &orchestrator, "quatre");
+    let fourth_id = env.last_message().id;
+    settle().await;
+
+    let mut events = env.service.subscribe();
+    orchestrator.withdraw(&second_id).expect("withdraw");
+    assert_eq!(orchestrator.queued_message_ids(), [third_id, fourth_id]);
+    let removed: Vec<Vec<String>> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            Event::Withdrawn(ids) => Some(ids),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_eq!((removed[0].len(), &removed[0][0]), (2, &second_id));
+    assert_eq!(texts(&env), ["un", "trois", "quatre"]);
+    // The run ahead goes on: withdrawing starts nothing early.
+    assert_eq!(prompts(&script), ["un"]);
+
+    script.release(3);
+    for run in [first, second, third, fourth] {
+        run.await.expect("run");
+    }
+    assert_eq!(prompts(&script), ["un", "trois", "quatre"]);
+    assert!(!orchestrator.is_busy());
+    // Nor does a session that reads the thread again hear of it.
+    orchestrator.rotate_chat_session().expect("rotate");
+    script.release(1);
+    post(&env, &orchestrator, "cinq").await.expect("fifth");
+    let recap = prompts(&script).remove(3);
+    assert!(recap.contains("Master: quatre"), "{recap}");
+    assert!(
+        !recap.contains("deux") && !recap.contains("Aucun agent actif"),
+        "{recap}"
+    );
+}
+
+#[tokio::test]
+async fn lowers_the_busy_flag_when_the_only_message_left_was_withdrawn() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let first = post(&env, &orchestrator, "un");
+    let second = post(&env, &orchestrator, "deux");
+    let second_id = env.last_message().id;
+    settle().await;
+    orchestrator.withdraw(&second_id).expect("withdraw");
+    stop_current(&orchestrator);
+    first.await.expect("first");
+    second.await.expect("second");
+    assert!(!orchestrator.is_busy());
+    assert_eq!(prompts(&script), ["un"]);
+}
+
+#[tokio::test]
+async fn refuses_to_withdraw_a_message_that_is_not_waiting() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let first = post(&env, &orchestrator, "un");
+    let first_id = env.last_message().id;
+    let second = post(&env, &orchestrator, "deux");
+    let second_id = env.last_message().id;
+    settle().await;
+    let refused = |id: &str| {
+        let Err(Error::Refusal(message)) = orchestrator.withdraw(id) else {
+            panic!("withdrawal of {id} accepted");
+        };
+        assert_eq!(message, "ce message n'attend plus : il ne peut plus être retiré");
+    };
+    // Started already, then unknown.
+    refused(&first_id);
+    refused("unknown");
+    script.release(1);
+    first.await.expect("first");
+    settle().await;
+    refused(&second_id);
+    script.release(1);
+    second.await.expect("second");
+    assert_eq!(prompts(&script), ["un", "deux"]);
+    assert_eq!(texts(&env).len(), 4);
+    assert!(script.dropped().is_empty());
+}
+
+#[tokio::test]
+async fn says_in_english_that_a_stopped_run_had_done_nothing() {
+    crate::language::speak(Language::En);
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let run = post(&env, &orchestrator, "one");
+    settle().await;
+    stop_current(&orchestrator);
+    run.await.expect("run");
+    assert_eq!(env.last_message().text, "Request stopped before any action.");
+}
+
+#[tokio::test]
+async fn forgets_the_stopped_run_with_the_conversation_on_a_reset() {
+    let (env, script) = (Env::new(), Script::gated());
+    let orchestrator = orchestrator(&env, &script);
+    let run = post(&env, &orchestrator, "un");
+    settle().await;
+    stop_current(&orchestrator);
+    run.await.expect("run");
+    env.clock.advance_minutes(1);
+    orchestrator.reset().expect("reset");
+    env.clock.advance_minutes(1);
+    script.release(1);
+    post(&env, &orchestrator, "deux").await.expect("second");
+    assert_eq!(prompts(&script)[1], "deux");
 }

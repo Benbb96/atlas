@@ -73,6 +73,14 @@ pub enum Anomaly {
     },
 }
 
+impl Anomaly {
+    pub fn agent_id(&self) -> &str {
+        match self {
+            Self::Threshold { agent_id } | Self::SessionDied { agent_id, .. } | Self::Idle { agent_id } => agent_id,
+        }
+    }
+}
+
 /// What an alert to the master is made of, besides its sentence.
 struct Alert {
     kind: MessageKind,
@@ -124,6 +132,10 @@ pub enum Event {
     Busy(bool),
     /// The master's messages that wait their turn with the orchestrator changed: all of them.
     Queued(Vec<String>),
+    /// The run the master may stop changed: its id, none when there is none.
+    Running(Option<String>),
+    /// The master withdrew a message: the ids that left the thread.
+    Withdrawn(Vec<String>),
     /// The master started a new conversation with the orchestrator.
     Reset,
     /// The factory changed language: the catalogue and every text to come are in the new one.
